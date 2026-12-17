@@ -42,6 +42,11 @@ schema and one client-side index.
   swaps local IndexedDB dataset atomically.
 - **ETAs:** fetched live by the app directly from operator APIs; all four APIs
   send `access-control-allow-origin: *`.
+- **Crawler concurrency:** operator adapters run in parallel (bounded by
+  `operatorConcurrency`, default 4), each with bounded request concurrency
+  (default 4). The shared stop-detail cache is saved once after all operator
+  workers settle to avoid concurrent temp-file writes. Set
+  `--operator-concurrency 1` to serialize operators if rate-limited.
 
 ## Approaches considered
 

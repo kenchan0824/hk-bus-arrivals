@@ -4,7 +4,7 @@
 
 **Goal:** Build a scheduled Node/TypeScript crawler that fetches stops from all four Hong Kong bus operators, normalizes them into the common `Stop` schema with fixed p7 geohashes, and publishes versioned static snapshot files plus a manifest.
 
-**Architecture:** A CLI crawler (`src/crawler/cli.ts`) loads a file-backed stop-detail cache, runs one adapter per operator sequentially (each adapter uses bounded request concurrency), normalizes/dedupes/validates records, and writes immutable per-operator JSON files under `v/<version>/` plus an atomically replaced `manifest.json`. Successful operators update their manifest entries; failed operators keep their previous entry. A GitHub Actions cron job runs the crawler periodically and commits changed snapshots for static hosting.
+**Architecture:** A CLI crawler (`src/crawler/cli.ts`) loads a file-backed stop-detail cache, runs operator adapters in parallel (bounded by operator concurrency, with each adapter using bounded request concurrency), normalizes/dedupes/validates records, and writes immutable per-operator JSON files under `v/<version>/` plus an atomically replaced `manifest.json`. Successful operators update their manifest entries; failed operators keep their previous entry. A GitHub Actions cron job runs the crawler periodically and commits changed snapshots for static hosting.
 
 **Tech Stack:** TypeScript, Node 20+ (built-in `fetch`), `tsx` for CLI execution, Vitest for tests, `node:crypto` for hashing.
 
@@ -25,8 +25,8 @@
 ## Review Focus
 
 - KMB returns 403 HTML when the `User-Agent` is wrong, invalid JSON/HTML when blocked, or the endpoint fails transiently → HTTP client retries transient errors and orchestrator fails only that operator without touching its existing manifest entry.
-- One operator adapter throws or returns zero stops while others succeed → successful operators still publish; failed operator's previous manifest entry is retained.
-- Corrupt or missing stop-detail cache file → cache loads as empty without crashing; crawler refetches missing details and later saves valid JSON.
+- One operator adapter throws or returns zero stops while others succeed → successful operators still publish; failed operator's previous manifest entry is retained; operator tasks that run in parallel must not reject the whole batch.
+- Corrupt or missing stop-detail cache file → cache loads as empty without crashing; crawler refetches missing details and later saves valid JSON; concurrent operators sharing the cache must not race on its temp file (save once after all operators settle).
 - Duplicate stop IDs across routes, string coordinates, non-finite/out-of-range coordinates, or empty names → adapters convert types, normalization dedupes keeping first occurrence, drops invalid rows, and reports `skipped`.
 - Snapshot write interrupted or unchanged data → manifest is written last via temp+rename, unchanged operator keeps its entry/version, and `.tmp` files are not left behind.
 
@@ -528,23 +528,26 @@ git commit -m "write versioned stop snapshots and atomic manifest"
 **Interfaces:**
 - Consumes: all adapters, `HttpClient`, `createHttpClient`, `StopDetailCache`, `normalizeStops`, `writeSnapshot`, `readManifest`, types.
 - Produces:
-  - `interface CrawlOptions { outDir: string; cachePath: string; operators?: Operator[]; concurrency?: number; adapters?: Partial<Record<Operator, StopSourceAdapter>>; createHttpClient?: () => HttpClient; now?: () => Date }`
+  - `interface CrawlOptions { outDir: string; cachePath: string; operators?: Operator[]; concurrency?: number; operatorConcurrency?: number; adapters?: Partial<Record<Operator, StopSourceAdapter>>; createHttpClient?: () => HttpClient; now?: () => Date }`
   - `type OperatorOutcome = { operator: Operator; ok: true; count: number; version: string } | { operator: Operator; ok: false; error: string }`
   - `interface CrawlSummary { manifest: StopsManifest; outcomes: OperatorOutcome[] }`
   - `crawlAndPublish(options: CrawlOptions): Promise<CrawlSummary>`
-  - `parseArgs(argv: string[]): { outDir: string; cachePath: string; operators: Operator[]; concurrency: number; help: boolean }`
+  - `parseArgs(argv: string[]): { outDir: string; cachePath: string; operators: Operator[]; concurrency: number; operatorConcurrency: number; help: boolean }`
 
 - [ ] **Step 1: Write failing orchestrator tests**
 
 `tests/crawler/crawler.test.ts` uses temp dirs, fake adapters, and a seed manifest written by `writeSnapshot`:
 - all operators succeed → outcomes all `ok: true`, manifest contains entries/files for each; cache file exists after run.
-- one adapter throws while another succeeds → successful operator updated; failed operator's previous manifest entry/version preserved; outcome for failed is `{ ok: false, error: <message> }`; previously unchanged operator entry untouched.
+- operators run in parallel: two fake adapters each wait on a shared barrier that only resolves once both have started; with default options both complete (a sequential orchestrator would deadlock/time out). Outcomes remain in requested operator order.
+- `operatorConcurrency: 1` runs adapters one at a time (track start/finish order).
+- one adapter throws while another succeeds → successful operator updated; failed operator's previous manifest entry/version preserved; outcome for failed is `{ ok: false, error: <message> }`; previously unchanged operator entry untouched; parallel sibling still publishes.
 - adapter returns `[]` → treated as failure (`ok: false`), existing entry preserved.
+- cache is saved once after all operator workers settle even if one fails (e.g. spy/check `.tmp` cleanup and file contains details set by both CTB/GMB-style fake adapters).
 - `operators: ["kmb"]` only runs kmb adapter.
 
 `tests/crawler/cli.test.ts` asserts:
-- `parseArgs([])` → `{ outDir: "public/stops", cachePath: ".cache/stops-details.json", operators: ["kmb","ctb","nlb","gmb"], concurrency: 4, help: false }`.
-- `parseArgs(["--out","dist/stops","--operators","nlb,kmb","--concurrency","6"])` overrides values (order `["nlb","kmb"]` as provided).
+- `parseArgs([])` → `{ outDir: "public/stops", cachePath: ".cache/stops-details.json", operators: ["kmb","ctb","nlb","gmb"], concurrency: 4, operatorConcurrency: 4, help: false }`.
+- `parseArgs(["--out","dist/stops","--operators","nlb,kmb","--concurrency","6","--operator-concurrency","2"])` overrides values (operator order `["nlb","kmb"]` as provided).
 - invalid operator throws error containing `Unknown operator`.
 - `parseArgs(["--help"])` sets `help: true`.
 
@@ -555,14 +558,17 @@ Expected: FAIL because modules do not exist.
 
 - [ ] **Step 3: Implement `src/crawler/crawler.ts`**
 
-- Default adapter map: `{ kmb: kmbAdapter, ctb: ctbAdapter, nlb: nlbAdapter, gmb: gmbAdapter }`. Default operators: `["kmb","nlb","ctb","gmb"]` (process order); default concurrency 4.
+- Default adapter map: `{ kmb: kmbAdapter, ctb: ctbAdapter, nlb: nlbAdapter, gmb: gmbAdapter }`. Default operators: `["kmb","nlb","ctb","gmb"]`; default per-adapter request `concurrency: 4`; default `operatorConcurrency: 4`.
 - Create `StopDetailCache(cachePath)`, `await cache.load()`, `http = (options.createHttpClient ?? createHttpClient)()`.
-- For each requested operator sequentially: if no adapter throw/record failure; call `adapter.fetchStops({ getJson: (url) => http.getJson(url), cache, concurrency })`; normalize; if `stops.length === 0` throw `Error("No stops returned")`; add to `updates[operator]`; outcome `{ ok: true, count, version }` (version from `buildStopFile(operator, stops)` — avoid double compute by using `buildStopFile` or let `writeSnapshot` compute; to keep outcome version accurate use `buildStopFile` once here and verify matches writeSnapshot result). Wrap operator work in try/catch/finally: on error outcome `{ ok:false, error }`; always `await cache.save()` in finally.
-- After loop `manifest = await writeSnapshot(outDir, updates, now?.())`; return `{ manifest, outcomes }`.
+- Run requested operators **in parallel** with `mapWithConcurrency(requestedOperators, operatorConcurrency, async (operator) => { ... })`. Each worker catches its own errors and returns `{ outcome, stops? }` so one failure never rejects the batch; `mapWithConcurrency` preserves outcome order matching the requested operator list.
+  - Worker: if no adapter, return `{ outcome: { operator, ok: false, error: ... } }`; call `adapter.fetchStops({ getJson: (url) => http.getJson(url), cache, concurrency })`; `normalizeStops(operator, raw)`; if `stops.length === 0` throw `Error("No stops returned")`; compute `built = buildStopFile(operator, stops)` for the outcome `version`; return `{ outcome: { operator, ok: true, count: stops.length, version: built.version }, stops }`.
+  - The shared `StopDetailCache` is safe to read/write from parallel workers because keys are namespaced by operator and Node is single-threaded; **do not** call `cache.save()` inside workers (concurrent saves would race on the same `.tmp` path). Wrap the parallel run in `try { ... } finally { await cache.save(); }` so the cache is saved exactly once after all workers settle.
+  - Note: total in-flight requests can reach `operatorConcurrency × concurrency` (default 16), spread across three hostnames (Citybus and NLB share `rt.data.gov.hk`); users can pass `--operator-concurrency 1` to serialize operators or lower `--concurrency` if rate-limited.
+- After all workers settle, build `updates` from successful results and call `manifest = await writeSnapshot(outDir, updates, now?.())`; return `{ manifest, outcomes }` in requested order.
 
 - [ ] **Step 4: Implement `src/crawler/cli.ts`**
 
-- Parse `--out`, `--cache`, `--operators` (comma-separated), `--concurrency` (positive integer), `--help`; throw on unknown flags/operators.
+- Parse `--out`, `--cache`, `--operators` (comma-separated), `--concurrency` (positive integer), `--operator-concurrency` (positive integer, default 4), `--help`; throw on unknown flags/operators.
 - `main()`: if help print usage lines and exit 0; else run `crawlAndPublish`, print one line per outcome (`kmb ok 7012 stops` or `ctb failed: ...`), print `manifest updatedAt`, exit 1 if any `ok: false`, else 0. Only invoke `main()` when executed directly (`import.meta.url` check) so tests can import `parseArgs`.
 
 - [ ] **Step 5: Run tests, typecheck, and help smoke test**
