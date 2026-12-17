@@ -2,7 +2,7 @@
 
 A Progressive Web App (PWA) that uses your current location to find nearby Hong Kong bus stops and show live arrival times (ETAs).
 
-> **Status:** Design and planning complete; implementation has not started yet.
+> **Status:** Stops crawler implemented; PWA client not yet started.
 
 ## Planned features
 
@@ -55,7 +55,11 @@ Nearby stop query (p7 geohash index + haversine filter) → live ETA requests to
 ## Repository layout
 
 ```text
+.github/workflows/    Scheduled stop crawler workflow
 docs/                 API research, specifications, design and plan documents
+src/shared/           Shared types, geohash helpers
+src/crawler/          HTTP client, operator adapters, snapshot writer, CLI
+tests/                Vitest tests
 count_stops.sh        Helper script that counts stops per operator from public APIs
 README.md
 ```
@@ -63,8 +67,6 @@ README.md
 Planned application layout (not yet created):
 
 ```text
-src/shared/           Shared types, geohash helpers
-src/crawler/          HTTP client, operator adapters, snapshot writer, CLI
 src/app/              PWA UI, IndexedDB storage, nearby query, ETA adapters
 public/stops/         Generated static stop snapshots and manifest
 ```
@@ -81,7 +83,7 @@ public/stops/         Generated static stop snapshots and manifest
 - Node.js 20+
 - npm
 
-Development commands (once the crawler scaffold is implemented):
+Development commands:
 
 ```bash
 npm install
