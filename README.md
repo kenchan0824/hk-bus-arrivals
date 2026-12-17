@@ -42,7 +42,7 @@ Nearby stop query (p7 geohash index + haversine filter) → live ETA requests to
 - **IndexedDB** stores stop records and the spatial index. The dataset is small (~15k stops, ~3–5 MB), well within iOS Safari limits.
 - **Stop data flow:** a scheduled backend job builds versioned static snapshot files and publishes them to static hosting; the app checks the last update time and downloads/replaces only when needed.
 - **ETAs are queried live from the browser** directly against operator APIs (all support CORS).
-- **Stop-detail cache** on the crawler side avoids re-fetching per-stop details for Citybus/GMB on every crawl.
+- **Fresh stop data every crawl:** each scheduled crawl fetches stops and per-stop details for all operators from source; there is no persistent crawler cache.
 - **Tech stack:** TypeScript, Vite, `vite-plugin-pwa`, `idb`, Vitest.
 
 ## Documentation
@@ -64,7 +64,7 @@ Planned application layout (not yet created):
 
 ```text
 src/shared/           Shared types, geohash helpers
-src/crawler/          HTTP client, stop-detail cache, operator adapters, snapshot writer, CLI
+src/crawler/          HTTP client, operator adapters, snapshot writer, CLI
 src/app/              PWA UI, IndexedDB storage, nearby query, ETA adapters
 public/stops/         Generated static stop snapshots and manifest
 ```

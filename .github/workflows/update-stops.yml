@@ -23,16 +23,9 @@ jobs:
           node-version: 20
           cache: npm
 
-      - uses: actions/cache@v4
-        with:
-          path: .cache/stops-details.json
-          key: stop-details-v1-${{ github.run_id }}
-          restore-keys: |
-            stop-details-v1-
-
       - run: npm ci
       - run: npm test
-      - run: npm run crawl -- --out public/stops --cache .cache/stops-details.json
+      - run: npm run crawl -- --out public/stops
 
       - name: Commit updated stop snapshot
         run: |

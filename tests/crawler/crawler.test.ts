@@ -1,16 +1,15 @@
 // Tests for the crawl orchestrator: parallel operator execution with
 // ordered outcomes, operatorConcurrency limits, failure isolation with
 // previous manifest entries preserved, empty results treated as failures,
-// single cache save, and operator selection.
+// and operator selection.
 
 import { access, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { StopDetailCache, type StopDetails } from "../../src/crawler/cache";
 import { crawlAndPublish } from "../../src/crawler/crawler";
 import { writeSnapshot } from "../../src/crawler/snapshot";
-import type { CrawlContext, RawStop, StopSourceAdapter } from "../../src/crawler/adapters/types";
+import type { RawStop, StopSourceAdapter } from "../../src/crawler/adapters/types";
 import type { Operator, Stop } from "../../src/shared/types";
 
 function rawStop(operator: Operator, stopId: string, nameEn = `${operator}-${stopId}`): RawStop {
@@ -30,9 +29,9 @@ function makeStop(operator: Operator, stopId: string, nameEn = `${operator}-${st
   };
 }
 
-async function tempPaths(): Promise<{ outDir: string; cachePath: string }> {
+async function tempOutDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "stops-crawl-"));
-  return { outDir: join(dir, "out"), cachePath: join(dir, "cache", "details.json") };
+  return join(dir, "out");
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
@@ -60,7 +59,7 @@ afterEach(() => {
 
 describe("crawlAndPublish", () => {
   it("crawls all requested operators and publishes their snapshot files", async () => {
-    const { outDir, cachePath } = await tempPaths();
+    const outDir = await tempOutDir();
     const calls: Operator[] = [];
     const fakeAdapter = (operator: Operator): StopSourceAdapter => ({
       operator,
@@ -75,7 +74,7 @@ describe("crawlAndPublish", () => {
       StopSourceAdapter
     >;
 
-    const summary = await crawlAndPublish({ outDir, cachePath, operators, adapters });
+    const summary = await crawlAndPublish({ outDir, operators, adapters });
 
     expect(calls.sort()).toEqual([...operators].sort());
     expect(summary.outcomes).toEqual([
@@ -95,11 +94,10 @@ describe("crawlAndPublish", () => {
       });
       expect(await exists(join(outDir, entry.url))).toBe(true);
     }
-    expect(await exists(cachePath)).toBe(true);
   });
 
   it("runs operators in parallel by default and preserves requested outcome order", async () => {
-    const { outDir, cachePath } = await tempPaths();
+    const outDir = await tempOutDir();
     let started = 0;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -117,7 +115,6 @@ describe("crawlAndPublish", () => {
 
     const summary = await crawlAndPublish({
       outDir,
-      cachePath,
       operators: ["ctb", "kmb"],
       adapters: { ctb: barrierAdapter("ctb"), kmb: barrierAdapter("kmb") },
     });
@@ -128,7 +125,7 @@ describe("crawlAndPublish", () => {
   });
 
   it("serializes operators when operatorConcurrency is 1", async () => {
-    const { outDir, cachePath } = await tempPaths();
+    const outDir = await tempOutDir();
     const events: string[] = [];
     const sequentialAdapter = (operator: Operator): StopSourceAdapter => ({
       operator,
@@ -142,7 +139,6 @@ describe("crawlAndPublish", () => {
 
     const summary = await crawlAndPublish({
       outDir,
-      cachePath,
       operators: ["kmb", "ctb"],
       operatorConcurrency: 1,
       adapters: { kmb: sequentialAdapter("kmb"), ctb: sequentialAdapter("ctb") },
@@ -153,7 +149,7 @@ describe("crawlAndPublish", () => {
   });
 
   it("keeps a failed operator's previous entry while publishing successful siblings", async () => {
-    const { outDir, cachePath } = await tempPaths();
+    const outDir = await tempOutDir();
     const seed = await writeSnapshot(
       outDir,
       {
@@ -178,7 +174,6 @@ describe("crawlAndPublish", () => {
 
     const summary = await crawlAndPublish({
       outDir,
-      cachePath,
       operators: ["kmb", "ctb"],
       adapters: { kmb: kmbAdapter, ctb: ctbAdapter },
       now: () => new Date("2026-12-17T00:00:00Z"),
@@ -196,7 +191,7 @@ describe("crawlAndPublish", () => {
   });
 
   it("treats an empty stop list as a failure and preserves the previous entry", async () => {
-    const { outDir, cachePath } = await tempPaths();
+    const outDir = await tempOutDir();
     const seed = await writeSnapshot(
       outDir,
       { gmb: [makeStop("gmb", "old")] },
@@ -211,7 +206,6 @@ describe("crawlAndPublish", () => {
 
     const summary = await crawlAndPublish({
       outDir,
-      cachePath,
       operators: ["gmb"],
       adapters: { gmb: emptyAdapter },
     });
@@ -222,63 +216,8 @@ describe("crawlAndPublish", () => {
     expect(summary.manifest.operators.gmb).toEqual(seed.operators.gmb);
   });
 
-  it("saves the shared cache exactly once after all workers settle", async () => {
-    const { outDir, cachePath } = await tempPaths();
-    const events: string[] = [];
-    const originalSave = StopDetailCache.prototype.save;
-    const cacheSpy = vi
-      .spyOn(StopDetailCache.prototype, "save")
-      .mockImplementation(async function (this: StopDetailCache) {
-        events.push("save");
-        return originalSave.call(this);
-      });
-
-    const ctbDetails: StopDetails = { nameEn: "CTB stop", lat: 22.2644, lng: 114.1886 };
-    const gmbDetails: StopDetails = { nameEn: "GMB stop", lat: 22.27, lng: 114.19 };
-    const ctbAdapter: StopSourceAdapter = {
-      operator: "ctb",
-      async fetchStops(ctx: CrawlContext) {
-        ctx.cache.set("ctb", "002403", ctbDetails);
-        events.push("ctb:done");
-        return [rawStop("ctb", "002403", "CTB stop")];
-      },
-    };
-    const gmbAdapter: StopSourceAdapter = {
-      operator: "gmb",
-      async fetchStops(ctx: CrawlContext) {
-        ctx.cache.set("gmb", "201", gmbDetails);
-        events.push("gmb:done");
-        return [rawStop("gmb", "201", "GMB stop")];
-      },
-    };
-    const failingAdapter: StopSourceAdapter = {
-      operator: "kmb",
-      async fetchStops() {
-        throw new Error("kmb down");
-      },
-    };
-
-    const summary = await crawlAndPublish({
-      outDir,
-      cachePath,
-      operators: ["ctb", "gmb", "kmb"],
-      adapters: { ctb: ctbAdapter, gmb: gmbAdapter, kmb: failingAdapter },
-    });
-
-    expect(summary.outcomes.map((outcome) => outcome.ok)).toEqual([true, true, false]);
-    expect(cacheSpy).toHaveBeenCalledTimes(1);
-    expect(events[events.length - 1]).toBe("save");
-    expect(events.slice(0, 2).sort()).toEqual(["ctb:done", "gmb:done"]);
-    expect(await exists(`${cachePath}.tmp`)).toBe(false);
-
-    const reloaded = new StopDetailCache(cachePath);
-    await reloaded.load();
-    expect(reloaded.get("ctb", "002403")).toEqual(ctbDetails);
-    expect(reloaded.get("gmb", "201")).toEqual(gmbDetails);
-  });
-
   it("runs only the requested operators", async () => {
-    const { outDir, cachePath } = await tempPaths();
+    const outDir = await tempOutDir();
     const calls: Operator[] = [];
     const makeAdapter = (operator: Operator): StopSourceAdapter => ({
       operator,
@@ -290,7 +229,6 @@ describe("crawlAndPublish", () => {
 
     const summary = await crawlAndPublish({
       outDir,
-      cachePath,
       operators: ["kmb"],
       adapters: {
         kmb: makeAdapter("kmb"),

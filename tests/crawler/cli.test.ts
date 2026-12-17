@@ -1,5 +1,5 @@
 // Tests for CLI argument parsing: defaults, overrides, operator
-// validation, positive-integer flags, and --help.
+// validation, positive-integer flags, removed --cache flag, and --help.
 
 import { describe, expect, it } from "vitest";
 import { parseArgs } from "../../src/crawler/cli";
@@ -8,7 +8,6 @@ describe("parseArgs", () => {
   it("returns the defaults", () => {
     expect(parseArgs([])).toEqual({
       outDir: "public/stops",
-      cachePath: ".cache/stops-details.json",
       operators: ["kmb", "ctb", "nlb", "gmb"],
       concurrency: 4,
       operatorConcurrency: 4,
@@ -30,7 +29,6 @@ describe("parseArgs", () => {
       ]),
     ).toEqual({
       outDir: "dist/stops",
-      cachePath: ".cache/stops-details.json",
       operators: ["nlb", "kmb"],
       concurrency: 6,
       operatorConcurrency: 2,
@@ -38,8 +36,8 @@ describe("parseArgs", () => {
     });
   });
 
-  it("accepts a custom cache path", () => {
-    expect(parseArgs(["--cache", "tmp/cache.json"]).cachePath).toBe("tmp/cache.json");
+  it("rejects the removed --cache flag", () => {
+    expect(() => parseArgs(["--cache", "tmp/cache.json"])).toThrow(/Unknown flag/);
   });
 
   it("rejects unknown operators", () => {
@@ -58,7 +56,6 @@ describe("parseArgs", () => {
     expect(parseArgs(["--help"])).toMatchObject({
       help: true,
       outDir: "public/stops",
-      cachePath: ".cache/stops-details.json",
       operators: ["kmb", "ctb", "nlb", "gmb"],
       concurrency: 4,
       operatorConcurrency: 4,

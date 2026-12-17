@@ -1,12 +1,8 @@
 // Tests for the GMB adapter: route-stop crawl, stop details fetched once
-// per unique stop, disabled stops skipped, and cache reuse (including
-// remembered disabled stops).
+// per unique stop, disabled stops skipped, and fresh names, coordinates,
+// and enabled state fetched again on every crawl (no persistent cache).
 
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { StopDetailCache } from "../../../src/crawler/cache";
 import { gmbAdapter } from "../../../src/crawler/adapters/gmb";
 import type { CrawlContext } from "../../../src/crawler/adapters/types";
 
@@ -16,13 +12,27 @@ const routeStopUrl = (routeId: number, seq: number) =>
   `https://data.etagmb.gov.hk/route-stop/${routeId}/${seq}`;
 const stopUrl = (stopId: number) => `https://data.etagmb.gov.hk/stop/${stopId}`;
 
-const details: Record<number, { enabled: boolean; latitude: number; longitude: number }> = {
-  201: { enabled: true, latitude: 22.1, longitude: 114.1 },
-  202: { enabled: true, latitude: 22.2, longitude: 114.2 },
-  203: { enabled: false, latitude: 22.3, longitude: 114.3 },
-};
+interface GmbState {
+  names: Record<number, { name_en: string; name_tc?: string; name_sc?: string }>;
+  details: Record<number, { enabled: boolean; latitude: number; longitude: number }>;
+}
 
-function createFetch(allowStopDetail: () => boolean) {
+function initialState(): GmbState {
+  return {
+    names: {
+      201: { name_en: "Stop A", name_tc: "A", name_sc: "A" },
+      202: { name_en: "Stop B" },
+      203: { name_en: "Disabled" },
+    },
+    details: {
+      201: { enabled: true, latitude: 22.1, longitude: 114.1 },
+      202: { enabled: true, latitude: 22.2, longitude: 114.2 },
+      203: { enabled: false, latitude: 22.3, longitude: 114.3 },
+    },
+  };
+}
+
+function createFetch(state: GmbState) {
   const calls: string[] = [];
   const getJson = async <T>(url: string): Promise<T> => {
     calls.push(url);
@@ -36,8 +46,8 @@ function createFetch(allowStopDetail: () => boolean) {
       return {
         data: {
           route_stops: [
-            { stop_id: 201, name_en: "Stop A", name_tc: "A", name_sc: "A" },
-            { stop_id: 202, name_en: "Stop B" },
+            { stop_id: 201, ...state.names[201] },
+            { stop_id: 202, ...state.names[202] },
           ],
         },
       } as T;
@@ -46,15 +56,14 @@ function createFetch(allowStopDetail: () => boolean) {
       return {
         data: {
           route_stops: [
-            { stop_id: 202, name_en: "Stop B" },
-            { stop_id: 203, name_en: "Disabled" },
+            { stop_id: 202, ...state.names[202] },
+            { stop_id: 203, ...state.names[203] },
           ],
         },
       } as T;
     }
-    for (const [id, detail] of Object.entries(details)) {
+    for (const [id, detail] of Object.entries(state.details)) {
       if (url === stopUrl(Number(id))) {
-        if (!allowStopDetail()) throw new Error(`Stop detail should be cached: ${url}`);
         return {
           data: {
             enabled: detail.enabled,
@@ -72,9 +81,8 @@ function createFetch(allowStopDetail: () => boolean) {
 
 describe("gmbAdapter", () => {
   it("crawls route-stops, fetches detail once per unique stop, and skips disabled stops", async () => {
-    const { calls, getJson } = createFetch(() => true);
-    const cache = new StopDetailCache(join(await mkdtemp(join(tmpdir(), "gmb-")), "cache.json"));
-    const ctx: CrawlContext = { getJson, cache, concurrency: 2 };
+    const { calls, getJson } = createFetch(initialState());
+    const ctx: CrawlContext = { getJson, concurrency: 2 };
 
     const result = await gmbAdapter.fetchStops(ctx);
 
@@ -101,16 +109,24 @@ describe("gmbAdapter", () => {
     });
   });
 
-  it("reuses cached stop details, including disabled stops, without refetching", async () => {
-    let allowDetect = true;
-    const { getJson } = createFetch(() => allowDetect);
-    const cache = new StopDetailCache(join(await mkdtemp(join(tmpdir(), "gmb-")), "cache.json"));
-    const ctx: CrawlContext = { getJson, cache, concurrency: 2 };
-    const first = await gmbAdapter.fetchStops(ctx);
+  it("fetches fresh names, coordinates, and enabled state on every crawl", async () => {
+    const state = initialState();
+    const { calls, getJson } = createFetch(state);
+    const ctx: CrawlContext = { getJson, concurrency: 2 };
+    await gmbAdapter.fetchStops(ctx);
 
-    allowDetect = false;
+    state.names[201] = { ...state.names[201], name_en: "Stop A Renamed" };
+    state.details[201] = { ...state.details[201], latitude: 22.15 };
+    state.details[203] = { ...state.details[203], enabled: true };
     const second = await gmbAdapter.fetchStops(ctx);
 
-    expect(second).toEqual(first);
+    for (const id of [201, 202, 203]) {
+      expect(calls.filter((url) => url === stopUrl(id))).toHaveLength(2);
+    }
+    expect(second.map((s) => s.stopId)).toEqual(["201", "202", "203"]);
+    expect(second.find((stop) => stop.stopId === "201")).toMatchObject({
+      nameEn: "Stop A Renamed",
+      lat: 22.15,
+    });
   });
 });

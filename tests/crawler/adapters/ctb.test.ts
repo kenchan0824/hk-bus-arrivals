@@ -1,12 +1,8 @@
 // Tests for the Citybus adapter: route-stops fetched for both directions,
-// each unique stop detail fetched exactly once, and cache reuse on the
-// second run (no stop endpoints refetched).
+// each unique stop detail fetched once per crawl, and fresh stop details
+// fetched again on every crawl (no persistent cache).
 
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { StopDetailCache } from "../../../src/crawler/cache";
 import { ctbAdapter } from "../../../src/crawler/adapters/ctb";
 import type { CrawlContext } from "../../../src/crawler/adapters/types";
 
@@ -15,7 +11,9 @@ const routeStopUrl = (route: string, dir: "inbound" | "outbound") =>
   `https://rt.data.gov.hk/v2/transport/citybus/route-stop/CTB/${route}/${dir}`;
 const stopUrl = (id: string) => `https://rt.data.gov.hk/v2/transport/citybus/stop/${id}`;
 
-const stopDetails: Record<string, { name_en: string; name_tc: string; name_sc: string; lat: string; long: string }> = {
+type StopDetail = { name_en: string; name_tc: string; name_sc: string; lat: string; long: string };
+
+const stopDetails: Record<string, StopDetail> = {
   "002403": {
     name_en: "Happy Valley (Upper)",
     name_tc: "跑馬地 (上)",
@@ -39,7 +37,7 @@ const stopDetails: Record<string, { name_en: string; name_tc: string; name_sc: s
   },
 };
 
-function createFetch(allowStopDetail: () => boolean) {
+function createFetch(details: Record<string, StopDetail>) {
   const calls: string[] = [];
   const getJson = async <T>(url: string): Promise<T> => {
     calls.push(url);
@@ -55,9 +53,8 @@ function createFetch(allowStopDetail: () => boolean) {
     if (url in routeStops) {
       return { data: routeStops[url].map((stop) => ({ stop })) } as T;
     }
-    for (const [id, detail] of Object.entries(stopDetails)) {
+    for (const [id, detail] of Object.entries(details)) {
       if (url === stopUrl(id)) {
-        if (!allowStopDetail()) throw new Error(`Stop detail should be cached: ${url}`);
         return { data: { stop: id, ...detail } } as T;
       }
     }
@@ -68,9 +65,8 @@ function createFetch(allowStopDetail: () => boolean) {
 
 describe("ctbAdapter", () => {
   it("fetches all route-stops, then each unique stop detail once", async () => {
-    const { calls, getJson } = createFetch(() => true);
-    const cache = new StopDetailCache(join(await mkdtemp(join(tmpdir(), "ctb-")), "cache.json"));
-    const ctx: CrawlContext = { getJson, cache, concurrency: 2 };
+    const { calls, getJson } = createFetch(stopDetails);
+    const ctx: CrawlContext = { getJson, concurrency: 2 };
 
     const result = await ctbAdapter.fetchStops(ctx);
 
@@ -100,16 +96,16 @@ describe("ctbAdapter", () => {
     });
   });
 
-  it("reuses cached stop details without fetching stop endpoints again", async () => {
-    let allowDetect = true;
-    const { getJson } = createFetch(() => allowDetect);
-    const cache = new StopDetailCache(join(await mkdtemp(join(tmpdir(), "ctb-")), "cache.json"));
-    const ctx: CrawlContext = { getJson, cache, concurrency: 2 };
-    const first = await ctbAdapter.fetchStops(ctx);
+  it("fetches fresh stop details on every crawl", async () => {
+    const details = { ...stopDetails };
+    const { calls, getJson } = createFetch(details);
+    const ctx: CrawlContext = { getJson, concurrency: 2 };
+    await ctbAdapter.fetchStops(ctx);
 
-    allowDetect = false;
+    details["002403"] = { ...details["002403"], name_en: "Happy Valley (Renamed)" };
     const second = await ctbAdapter.fetchStops(ctx);
 
-    expect(second).toEqual(first);
+    expect(calls.filter((url) => url === stopUrl("002403"))).toHaveLength(2);
+    expect(second.find((stop) => stop.stopId === "002403")?.nameEn).toBe("Happy Valley (Renamed)");
   });
 });

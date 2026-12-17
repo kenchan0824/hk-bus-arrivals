@@ -45,9 +45,9 @@ schema and one client-side index.
   send `access-control-allow-origin: *`.
 - **Crawler concurrency:** operator adapters run in parallel (bounded by
   `operatorConcurrency`, default 4), each with bounded request concurrency
-  (default 4). The shared stop-detail cache is saved once after all operator
-  workers settle to avoid concurrent temp-file writes. Set
-  `--operator-concurrency 1` to serialize operators if rate-limited.
+  (default 4). Every crawl fetches fresh stop data from all operators; there
+  is no persistent crawler-side stop cache. Set `--operator-concurrency 1` to
+  serialize operators if rate-limited.
 
 ## Approaches considered
 
@@ -77,8 +77,8 @@ Summary:
 
 - Citybus and GMB have no bulk stop-coordinate endpoint; route-stop responses
   lack coordinates.
-- Backend crawler keeps a persistent stop-detail cache so only new stop IDs
-  fetch details on later runs (cache is on the crawler side, not device side).
+- Backend crawler fetches fresh stop data on every crawl; there is no
+  persistent crawler-side stop cache (cache is not on device side).
 - ETA endpoints:
 
 | Operator | Stop ETA |
@@ -168,14 +168,14 @@ iOS had ~1 GB per-origin baseline).
 
 - TypeScript + Vite, PWA via `vite-plugin-pwa`.
 - IndexedDB via `idb`.
-- Tests: Vitest + `fake-indexeddb` for client; Vitest with fake fetch/cache
-  for crawler.
+- Tests: Vitest + `fake-indexeddb` for client; Vitest with fake fetch for
+  crawler.
 - Crawler: Node 20+ CLI script, no runtime server; scheduled via CI/cron.
 - Suggested layout:
 
 ```text
 src/shared/          # types, geohash encode/cover helpers
-src/crawler/         # HTTP, cache, operator adapters, normalize, snapshot, CLI
+src/crawler/         # HTTP, operator adapters, normalize, snapshot, CLI
 src/app/             # PWA UI, IndexedDB, ETA adapters, nearby query
 public/stops/        # generated manifest + versioned snapshots (or deploy dir)
 ```

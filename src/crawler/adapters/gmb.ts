@@ -1,7 +1,8 @@
 // GMB adapter: region route codes → route details (route_id + directions)
 // → per-direction route-stops (which carry stop names) → per-stop detail
-// for coordinates (only /stop/{id} has WGS84 coords). Disabled stops are
-// skipped and remembered as disabled in the shared StopDetailCache.
+// for coordinates and enabled state (only /stop/{id} has WGS84 coords).
+// Every crawl fetches fresh names, coordinates, and enabled state; disabled
+// stops are skipped for that crawl and rechecked next time.
 
 import { mapWithConcurrency } from "../http";
 import type { CrawlContext, RawStop, StopSourceAdapter } from "./types";
@@ -109,37 +110,16 @@ export const gmbAdapter: StopSourceAdapter = {
       ctx.concurrency,
       async (stopId): Promise<RawStop | null> => {
         const name = names.get(stopId)!;
-        const cached = ctx.cache.get("gmb", stopId);
-        if (cached) {
-          if (cached.enabled === false) return null;
-          return {
-            stopId,
-            nameEn: cached.nameEn,
-            nameTc: cached.nameTc,
-            nameSc: cached.nameSc,
-            lat: cached.lat,
-            lng: cached.lng,
-          };
-        }
-
         const response = await ctx.getJson<GmbStopResponse>(gmbStopUrl(stopId));
         const row = response.data;
-        const enabled = row.enabled !== false;
-        const details = {
-          ...name,
-          lat: row.coordinates.wgs84.latitude,
-          lng: row.coordinates.wgs84.longitude,
-          enabled,
-        };
-        ctx.cache.set("gmb", stopId, details);
-        if (!enabled) return null;
+        if (row.enabled === false) return null;
         return {
           stopId,
           nameEn: name.nameEn,
           nameTc: name.nameTc,
           nameSc: name.nameSc,
-          lat: details.lat,
-          lng: details.lng,
+          lat: row.coordinates.wgs84.latitude,
+          lng: row.coordinates.wgs84.longitude,
         };
       },
     );

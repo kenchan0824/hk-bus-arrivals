@@ -10,7 +10,6 @@ const ALL_OPERATORS: Operator[] = ["kmb", "ctb", "nlb", "gmb"];
 
 export interface ParsedArgs {
   outDir: string;
-  cachePath: string;
   operators: Operator[];
   concurrency: number;
   operatorConcurrency: number;
@@ -21,7 +20,6 @@ const USAGE = `Usage: npm run crawl -- [options]
 
 Options:
   --out <dir>                  Output directory (default: public/stops)
-  --cache <file>               Stop detail cache file (default: .cache/stops-details.json)
   --operators <list>           Comma-separated operators: kmb, ctb, nlb, gmb
   --concurrency <n>            Requests per operator adapter (default: 4)
   --operator-concurrency <n>   Operators crawled in parallel (default: 4)
@@ -51,7 +49,6 @@ function parseOperators(value: string): Operator[] {
 export function parseArgs(argv: string[]): ParsedArgs {
   const args: ParsedArgs = {
     outDir: "public/stops",
-    cachePath: ".cache/stops-details.json",
     operators: [...ALL_OPERATORS],
     concurrency: 4,
     operatorConcurrency: 4,
@@ -92,9 +89,6 @@ export function parseArgs(argv: string[]): ParsedArgs {
       case "--out":
         args.outDir = takeValue();
         break;
-      case "--cache":
-        args.cachePath = takeValue();
-        break;
       case "--operators":
         args.operators = parseOperators(takeValue());
         break;
@@ -122,7 +116,6 @@ async function main(): Promise<void> {
 
   const summary = await crawlAndPublish({
     outDir: args.outDir,
-    cachePath: args.cachePath,
     operators: args.operators,
     concurrency: args.concurrency,
     operatorConcurrency: args.operatorConcurrency,

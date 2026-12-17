@@ -1,11 +1,7 @@
 // Tests for the NLB adapter: unique routes fetched once, shared stops
 // deduped, coordinates parsed from strings.
 
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { StopDetailCache } from "../../../src/crawler/cache";
 import { nlbAdapter } from "../../../src/crawler/adapters/nlb";
 import type { CrawlContext } from "../../../src/crawler/adapters/types";
 
@@ -63,8 +59,7 @@ describe("nlbAdapter", () => {
       }
       throw new Error(`Unexpected URL: ${url}`);
     };
-    const cache = new StopDetailCache(join(await mkdtemp(join(tmpdir(), "nlb-")), "cache.json"));
-    const ctx: CrawlContext = { getJson, cache, concurrency: 2 };
+    const ctx: CrawlContext = { getJson, concurrency: 2 };
 
     const result = await nlbAdapter.fetchStops(ctx);
 

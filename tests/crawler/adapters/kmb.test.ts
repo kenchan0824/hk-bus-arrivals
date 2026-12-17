@@ -1,10 +1,6 @@
 // Tests for the KMB bulk-stop-list adapter.
 
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { StopDetailCache } from "../../../src/crawler/cache";
 import { kmbAdapter } from "../../../src/crawler/adapters/kmb";
 import type { CrawlContext } from "../../../src/crawler/adapters/types";
 
@@ -30,8 +26,7 @@ describe("kmbAdapter", () => {
         ],
       } as T;
     };
-    const cache = new StopDetailCache(join(await mkdtemp(join(tmpdir(), "kmb-")), "cache.json"));
-    const ctx: CrawlContext = { getJson, cache, concurrency: 2 };
+    const ctx: CrawlContext = { getJson, concurrency: 2 };
 
     const result = await kmbAdapter.fetchStops(ctx);
 

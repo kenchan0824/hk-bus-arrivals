@@ -1,13 +1,12 @@
-// Crawler orchestrator: loads the shared stop-detail cache, runs the
-// requested operator adapters in parallel (bounded by operatorConcurrency,
-// each adapter bounded by per-request concurrency), normalizes results, and
-// publishes changed snapshots via writeSnapshot. Each worker catches its own
-// errors so one failing operator never rejects the batch; failed operators
-// keep their previous manifest entry.
+// Crawler orchestrator: runs the requested operator adapters in parallel
+// (bounded by operatorConcurrency, each adapter bounded by per-request
+// concurrency), normalizes results, and publishes changed snapshots via
+// writeSnapshot. Each worker catches its own errors so one failing operator
+// never rejects the batch; failed operators keep their previous manifest
+// entry. Every crawl fetches all stop data fresh (no persistent cache).
 
 import type { HttpClient } from "./http";
 import { createHttpClient, mapWithConcurrency } from "./http";
-import { StopDetailCache } from "./cache";
 import { normalizeStops } from "./normalize";
 import { buildStopFile, writeSnapshot } from "./snapshot";
 import { kmbAdapter } from "./adapters/kmb";
@@ -19,7 +18,6 @@ import type { Operator, Stop, StopsManifest } from "../shared/types";
 
 export interface CrawlOptions {
   outDir: string;
-  cachePath: string;
   operators?: Operator[];
   concurrency?: number;
   operatorConcurrency?: number;
@@ -62,61 +60,53 @@ export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSumma
     ...options.adapters,
   };
 
-  const cache = new StopDetailCache(options.cachePath);
-  await cache.load();
   const http = (options.createHttpClient ?? (() => createHttpClient()))();
 
-  let results: WorkerResult[];
-  try {
-    results = await mapWithConcurrency(
-      requestedOperators,
-      operatorConcurrency,
-      async (operator): Promise<WorkerResult> => {
-        const adapter = adapters[operator];
-        if (!adapter) {
-          return {
-            outcome: {
-              operator,
-              ok: false,
-              error: `No adapter registered for operator ${operator}`,
-            },
-          };
-        }
+  const results = await mapWithConcurrency(
+    requestedOperators,
+    operatorConcurrency,
+    async (operator): Promise<WorkerResult> => {
+      const adapter = adapters[operator];
+      if (!adapter) {
+        return {
+          outcome: {
+            operator,
+            ok: false,
+            error: `No adapter registered for operator ${operator}`,
+          },
+        };
+      }
 
-        try {
-          const raw = await adapter.fetchStops({
-            getJson: <T>(url: string) => http.getJson<T>(url),
-            cache,
-            concurrency,
-          });
-          const { stops } = normalizeStops(operator, raw);
-          if (stops.length === 0) {
-            throw new Error("No stops returned");
-          }
-          const built = buildStopFile(operator, stops);
-          return {
-            outcome: {
-              operator,
-              ok: true,
-              count: stops.length,
-              version: built.version,
-            },
-            stops,
-          };
-        } catch (error) {
-          return {
-            outcome: {
-              operator,
-              ok: false,
-              error: error instanceof Error ? error.message : String(error),
-            },
-          };
+      try {
+        const raw = await adapter.fetchStops({
+          getJson: <T>(url: string) => http.getJson<T>(url),
+          concurrency,
+        });
+        const { stops } = normalizeStops(operator, raw);
+        if (stops.length === 0) {
+          throw new Error("No stops returned");
         }
-      },
-    );
-  } finally {
-    await cache.save();
-  }
+        const built = buildStopFile(operator, stops);
+        return {
+          outcome: {
+            operator,
+            ok: true,
+            count: stops.length,
+            version: built.version,
+          },
+          stops,
+        };
+      } catch (error) {
+        return {
+          outcome: {
+            operator,
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        };
+      }
+    },
+  );
 
   const updates: Partial<Record<Operator, Stop[]>> = {};
   for (const result of results) {
