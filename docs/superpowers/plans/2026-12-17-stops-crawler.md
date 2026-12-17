@@ -555,16 +555,20 @@ git commit -m "add crawler orchestrator and CLI"
 `.github/workflows/update-stops.yml`:
 - Trigger: `schedule` cron `"17 18 * * *"` (02:17 Hong Kong) and `workflow_dispatch`.
 - `permissions: contents: write`; `concurrency: { group: update-stops, cancel-in-progress: false }`.
-- Job on `ubuntu-latest`: checkout, `actions/setup-node@v4` with node 20 and npm cache, `npm ci`, `npm test`, `npm run crawl -- --out public/stops` (no stop-detail cache restore/save steps; every crawl fetches fresh data).
-- Commit step: configure bot user (`github-actions[bot]`), `git add public/stops`, if `git diff --cached --quiet` skip commit, else commit `chore: update bus stop snapshot` and `git push`.
+- Job on `ubuntu-latest`: checkout, `actions/setup-node@v4` with node 20 and npm cache, `npm ci`, `npm test`, then crawl with `id: crawl` and `continue-on-error: true` running `npm run crawl -- --out public/stops` (no stop-detail cache restore/save steps; every crawl fetches fresh data).
+- Commit step: runs even when the crawl step fails, so successful operators' snapshots publish while failed operators keep their previous manifest entries. Configure bot user (`github-actions[bot]`), skip cleanly if `public/stops` does not exist, `git add public/stops`, if `git diff --cached --quiet` skip commit, else commit `chore: update bus stop snapshot` and `git push`.
+- Final step: `if: steps.crawl.outcome == 'failure'` exits 1 so the workflow run is marked failed after committing successful operators.
 
 - [ ] **Step 2: Verify workflow structure**
 
 Run:
 ```bash
 grep -q 'cron: "17 18 \* \* \*"' .github/workflows/update-stops.yml && \
+grep -q 'id: crawl' .github/workflows/update-stops.yml && \
+grep -q 'continue-on-error: true' .github/workflows/update-stops.yml && \
 grep -q 'npm run crawl -- --out public/stops' .github/workflows/update-stops.yml && \
 grep -q 'git diff --cached --quiet' .github/workflows/update-stops.yml && \
+grep -q "steps.crawl.outcome == 'failure'" .github/workflows/update-stops.yml && \
 ! grep -q 'actions/cache' .github/workflows/update-stops.yml && echo "workflow ok"
 ```
 Expected: prints `workflow ok`.

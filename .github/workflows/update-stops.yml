@@ -25,12 +25,20 @@ jobs:
 
       - run: npm ci
       - run: npm test
-      - run: npm run crawl -- --out public/stops
+
+      - name: Crawl stops
+        id: crawl
+        continue-on-error: true
+        run: npm run crawl -- --out public/stops
 
       - name: Commit updated stop snapshot
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ ! -d public/stops ]; then
+            echo "No stop snapshot directory"
+            exit 0
+          fi
           git add public/stops
           if git diff --cached --quiet; then
             echo "No stop snapshot changes"
@@ -38,3 +46,9 @@ jobs:
             git commit -m "chore: update bus stop snapshot"
             git push
           fi
+
+      - name: Fail if any operator crawl failed
+        if: steps.crawl.outcome == 'failure'
+        run: |
+          echo "One or more operator crawls failed; successful operators were still published."
+          exit 1
