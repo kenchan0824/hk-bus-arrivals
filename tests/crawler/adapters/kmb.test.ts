@@ -1,3 +1,5 @@
+// Tests for the KMB bulk-stop-list adapter.
+
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

@@ -1,3 +1,7 @@
+// Shared domain types for the whole project (crawler + client app).
+// Defines the common stop schema, per-operator snapshot file shape, and
+// the manifest the client uses to detect updated stop data.
+
 export type Operator = "kmb" | "ctb" | "nlb" | "gmb";
 
 export interface Stop {

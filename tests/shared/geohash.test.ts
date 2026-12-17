@@ -1,3 +1,6 @@
+// Tests for the shared geohash encoder: p7 default, arbitrary precision,
+// and known Hong Kong coordinates.
+
 import { describe, expect, it } from "vitest";
 import { encodeGeohash } from "../../src/shared/geohash";
 

@@ -1,3 +1,9 @@
+// Writes crawler output as static files for hosting: content-addressed,
+// immutable per-operator snapshot files under `v/<version>/<operator>.json`
+// plus a manifest.json (temp file + rename, written last) that lists each
+// operator's version/url/count/sha256. Operators not in a given update keep
+// their previous manifest entry untouched.
+
 import { createHash } from "node:crypto";
 import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";

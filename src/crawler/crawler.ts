@@ -1,3 +1,10 @@
+// Crawler orchestrator: loads the shared stop-detail cache, runs the
+// requested operator adapters in parallel (bounded by operatorConcurrency,
+// each adapter bounded by per-request concurrency), normalizes results, and
+// publishes changed snapshots via writeSnapshot. Each worker catches its own
+// errors so one failing operator never rejects the batch; failed operators
+// keep their previous manifest entry.
+
 import type { HttpClient } from "./http";
 import { createHttpClient, mapWithConcurrency } from "./http";
 import { StopDetailCache } from "./cache";

@@ -1,3 +1,8 @@
+// GMB adapter: region route codes → route details (route_id + directions)
+// → per-direction route-stops (which carry stop names) → per-stop detail
+// for coordinates (only /stop/{id} has WGS84 coords). Disabled stops are
+// skipped and remembered as disabled in the shared StopDetailCache.
+
 import { mapWithConcurrency } from "../http";
 import type { CrawlContext, RawStop, StopSourceAdapter } from "./types";
 

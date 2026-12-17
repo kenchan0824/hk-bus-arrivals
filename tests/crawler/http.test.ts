@@ -1,3 +1,6 @@
+// Tests for the HTTP client (headers, retry/backoff rules) and the
+// mapWithConcurrency bounded-parallelism helper.
+
 import { describe, expect, it, vi } from "vitest";
 import { createHttpClient, mapWithConcurrency } from "../../src/crawler/http";
 

@@ -1,3 +1,9 @@
+// Normalizes raw stops from any adapter into the common Stop schema:
+// trims/re-falls-back names, validates and rounds coordinates to 6 decimal
+// places, computes the fixed p7 geohash, dedupes by stopId (keeping the
+// first occurrence), drops invalid rows (counted as `skipped`), and sorts
+// by stopId.
+
 import type { Operator, Stop } from "../shared/types";
 import { encodeGeohash } from "../shared/geohash";
 import type { RawStop } from "./adapters/types";

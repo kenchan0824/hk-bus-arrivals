@@ -1,3 +1,7 @@
+// CLI entry point (`npm run crawl`). Parses flags, runs crawlAndPublish,
+// and prints one outcome line per operator plus the manifest update time.
+// Exits 1 if any operator failed. parseArgs is exported for tests.
+
 import { pathToFileURL } from "node:url";
 import type { Operator } from "../shared/types";
 import { crawlAndPublish } from "./crawler";

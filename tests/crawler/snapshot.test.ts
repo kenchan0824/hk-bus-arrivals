@@ -1,3 +1,7 @@
+// Tests for snapshot publishing: content-addressed versions, versioned
+// file + atomic manifest writes, unchanged operators keeping entries and
+// updatedAt, and no leftover .tmp files.
+
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

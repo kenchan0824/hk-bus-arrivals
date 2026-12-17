@@ -1,3 +1,6 @@
+// Tests for the NLB adapter: unique routes fetched once, shared stops
+// deduped, coordinates parsed from strings.
+
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

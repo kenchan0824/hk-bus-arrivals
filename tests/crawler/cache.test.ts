@@ -1,3 +1,6 @@
+// Tests for the file-backed stop-detail cache: missing/corrupt files load
+// empty, entries persist round-trips, and keys are namespaced by operator.
+
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

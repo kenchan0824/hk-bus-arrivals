@@ -1,3 +1,7 @@
+// Tests for the GMB adapter: route-stop crawl, stop details fetched once
+// per unique stop, disabled stops skipped, and cache reuse (including
+// remembered disabled stops).
+
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

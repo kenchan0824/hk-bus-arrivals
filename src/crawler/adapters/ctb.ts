@@ -1,3 +1,8 @@
+// Citybus adapter: no bulk stop list exists, so crawl the route list, then
+// inbound/outbound route-stops per route, then fetch each unique stop's
+// details (names + coordinates) once — cached across runs in the shared
+// StopDetailCache to avoid thousands of repeat requests.
+
 import { mapWithConcurrency } from "../http";
 import type { CrawlContext, RawStop, StopSourceAdapter } from "./types";
 

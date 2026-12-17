@@ -1,3 +1,7 @@
+// Geohash encoder used to give every stop a fixed-precision spatial key.
+// Stops are stored with p7 geohashes (~150 m cells in Hong Kong), which the
+// client queries with range lookups for the nearby-stops search.
+
 const BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz";
 
 export function encodeGeohash(lat: number, lng: number, precision = 7): string {

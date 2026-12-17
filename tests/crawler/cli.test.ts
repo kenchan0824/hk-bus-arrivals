@@ -1,3 +1,6 @@
+// Tests for CLI argument parsing: defaults, overrides, operator
+// validation, positive-integer flags, and --help.
+
 import { describe, expect, it } from "vitest";
 import { parseArgs } from "../../src/crawler/cli";
 

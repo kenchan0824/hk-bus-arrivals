@@ -1,3 +1,8 @@
+// Tests for the crawl orchestrator: parallel operator execution with
+// ordered outcomes, operatorConcurrency limits, failure isolation with
+// previous manifest entries preserved, empty results treated as failures,
+// single cache save, and operator selection.
+
 import { access, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

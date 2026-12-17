@@ -1,3 +1,7 @@
+// NLB adapter: fetches the route list, then the per-route stop list (which
+// includes coordinates) for each unique routeId, deduping stops shared
+// across routes. Requests run with bounded concurrency.
+
 import { mapWithConcurrency } from "../http";
 import type { CrawlContext, RawStop, StopSourceAdapter } from "./types";
 

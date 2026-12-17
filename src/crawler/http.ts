@@ -1,3 +1,9 @@
+// HTTP client for operator API requests, with retries on transient failures
+// (network errors, timeouts, 429, 5xx) and a browser-like User-Agent (KMB
+// returns 403 without one). Also exports mapWithConcurrency, the bounded
+// parallelism helper used both for requests within an adapter and for
+// running operator adapters in parallel.
+
 export interface HttpClientOptions {
   fetchImpl?: typeof fetch;
   maxRetries?: number;

@@ -1,3 +1,7 @@
+// Tests for the Citybus adapter: route-stops fetched for both directions,
+// each unique stop detail fetched exactly once, and cache reuse on the
+// second run (no stop endpoints refetched).
+
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

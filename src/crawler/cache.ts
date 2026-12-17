@@ -1,3 +1,10 @@
+// File-backed cache of per-stop details (names, coordinates, enabled flag)
+// for operators whose APIs have no bulk stop list (Citybus, GMB). Persisted
+// to a single JSON file keyed by `operator:stopId` so repeated crawls skip
+// thousands of individual stop-detail requests. Shared safely across
+// parallel operator workers (Node is single-threaded) and saved exactly
+// once per crawl run by the orchestrator.
+
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Operator } from "../shared/types";

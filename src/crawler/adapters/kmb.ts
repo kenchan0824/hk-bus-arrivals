@@ -1,3 +1,7 @@
+// KMB (incl. LWB) adapter: the only operator with a bulk stop list — one
+// request to data.etabus.gov.hk returns every stop with names and
+// coordinates as strings.
+
 import type { CrawlContext, RawStop, StopSourceAdapter } from "./types";
 
 interface KmbStopRow {

@@ -1,3 +1,7 @@
+// Tests for stop normalization: name trimming/fallback, coordinate
+// rounding and validation, dedupe keeping first, skipped count, sorting,
+// and no `id` field in output.
+
 import { describe, expect, it } from "vitest";
 import { normalizeStops } from "../../src/crawler/normalize";
 import type { RawStop } from "../../src/crawler/adapters/types";
