@@ -47,7 +47,7 @@
 - Consumes: none.
 - Produces:
   - `type Operator = "kmb" | "ctb" | "nlb" | "gmb"`
-  - `interface Stop { id: string; operator: Operator; stopId: string; nameEn: string; nameTc?: string; nameSc?: string; lat: number; lng: number; geohash: string }`
+  - `interface Stop { operator: Operator; stopId: string; nameEn: string; nameTc?: string; nameSc?: string; lat: number; lng: number; geohash: string }`
   - `interface StopFile { schemaVersion: 1; operator: Operator; stops: Stop[] }`
   - `interface OperatorManifestEntry { version: string; url: string; count: number; sha256: string; sourceGeneratedAt?: string }`
   - `interface StopsManifest { schemaVersion: 1; updatedAt: string; operators: Partial<Record<Operator, OperatorManifestEntry>> }`
@@ -433,7 +433,7 @@ git commit -m "add GMB stop adapter with detail cache"
 - [ ] **Step 1: Write failing normalization tests**
 
 `tests/crawler/normalize.test.ts` asserts:
-- Valid raw stop `{ stopId: "S1", nameEn: " Central ", nameTc: "中環", lat: 22.2819004, lng: 114.1582004 }` with operator `"kmb"` produces `{ id: "kmb:S1", operator: "kmb", stopId: "S1", nameEn: "Central", nameTc: "中環", lat: 22.2819, lng: 114.1582, geohash: encodeGeohash(22.2819, 114.1582, 7) }`, `skipped: 0`.
+- Valid raw stop `{ stopId: "S1", nameEn: " Central ", nameTc: "中環", lat: 22.2819004, lng: 114.1582004 }` with operator `"kmb"` produces `{ operator: "kmb", stopId: "S1", nameEn: "Central", nameTc: "中環", lat: 22.2819, lng: 114.1582, geohash: encodeGeohash(22.2819, 114.1582, 7) }` (no `id` field), `skipped: 0`.
 - Duplicate `stopId` keeps first occurrence (second with different name ignored), `skipped` does not count duplicates? Decide: duplicates are ignored without incrementing `skipped`; only invalid rows increment `skipped`. Test expects `skipped` count for invalid rows only.
 - Rows dropped and counted in `skipped`: `lat: 91`, `lng: -181`, `lat: NaN`, empty/whitespace `stopId`, no usable name (`nameEn/nameTc/nameSc` missing/blank).
 - Falls back to `nameTc` when `nameEn` blank; output stops sorted by `stopId`.
@@ -446,7 +446,7 @@ Expected: FAIL because module does not exist.
 - [ ] **Step 3: Implement `src/crawler/normalize.ts`**
 
 - For each raw row: trim `stopId`, reject empty; resolve name: trim non-empty first of `nameEn`, `nameTc`, `nameSc` (allowing empty string if none? reject if all blank); validate finite lat in `[-90,90]`, lng in `[-180,180]`; round `lat`/`lng` with `Number(v.toFixed(6))`.
-- Skip invalid (increment `skipped`); dedupe by `stopId` keeping first; build `id`, `geohash: encodeGeohash(lat, lng, 7)`; sort by `stopId` (string `<`/`>`).
+- Skip invalid (increment `skipped`); dedupe by `stopId` keeping first; build `geohash: encodeGeohash(lat, lng, 7)` (no `id` field); sort by `stopId` (string `<`/`>`).
 - Keep `nameTc`/`nameSc` only when non-empty after trim.
 
 - [ ] **Step 4: Run tests and typecheck**

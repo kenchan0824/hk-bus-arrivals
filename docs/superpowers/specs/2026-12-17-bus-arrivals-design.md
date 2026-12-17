@@ -35,11 +35,12 @@ schema and one client-side index.
 - **Geohash precision:** fixed at **p7** for every stop. At Hong Kong latitude a
   p7 cell is about 152.9 m (lat) × 141.5 m (lng). Radius changes never re-index.
 - **Client storage:** IndexedDB, ~15k stop records (~3–5 MB), safe for iOS Safari.
-  Index on `[datasetId, geohash]` (or equivalent); query 1–9 covering cells for
-  25–100 m, then haversine-filter and sort by distance.
+  Compound primary key `[operator, stopId]`; geohash index
+  `[operator, geohash]`. Query 1–9 covering cells for 25–100 m, then
+  haversine-filter and sort by distance.
 - **Stop data flow:** scheduled backend crawler → static versioned snapshot files
-  → app checks manifest/update time → downloads changed files → rebuilds and
-  swaps local IndexedDB dataset atomically.
+  → app checks manifest/update time → downloads changed operator files →
+  replaces that operator's local records (delete + re-add) and updates meta.
 - **ETAs:** fetched live by the app directly from operator APIs; all four APIs
   send `access-control-allow-origin: *`.
 - **Crawler concurrency:** operator adapters run in parallel (bounded by
@@ -93,7 +94,6 @@ Summary:
 type Operator = "kmb" | "ctb" | "nlb" | "gmb";
 
 interface Stop {
-  id: string;        // `${operator}:${stopId}` — globally unique
   operator: Operator;
   stopId: string;    // operator-native ID (string)
   nameEn: string;
@@ -105,7 +105,9 @@ interface Stop {
 }
 ```
 
-IDs collide across operators, so always composite `operator + stopId`.
+IDs collide across operators, so the key is the compound `(operator, stopId)`;
+no separate `id` field is stored. If a UI needs a single string key, derive
+`${operator}:${stopId}` on demand.
 
 ## Static snapshot layout
 
@@ -129,26 +131,30 @@ IDs collide across operators, so always composite `operator + stopId`.
 
 IndexedDB stores:
 
-- `stops`: records keyed by composite dataset+stop ID, indexed by
-  `[datasetId, geohash]` (or per-operator dataset ID + geohash).
-- `meta`: `schemaVersion`, per-operator active `datasetId`/version, hashes,
-  last successful check.
+- `stops`: keyPath `["operator", "stopId"]` (compound primary key); index
+  `byOperatorGeohash` on `["operator", "geohash"]`.
+- `meta`: keyed by operator, storing last update date/time, data hash/version,
+  stop count, and last successful check time; plus a global schema version.
 
-Update flow:
+No `datasetId` or staging dataset is used. Update flow:
 
 1. On app open (at most once per day) and on manual refresh, fetch manifest.
-2. Compare versions/hashes with stored state; download changed operator files.
-3. Parse/validate and write into a staging dataset in chunks (e.g. 500–1,000
-   records per transaction).
-4. Atomically flip active dataset pointer, then delete old dataset records.
-5. On any failure, keep the previous dataset active.
+2. Compare each operator's hash/version with `meta`; skip unchanged operators.
+3. Download changed operator files and parse/validate them.
+4. For each changed operator, in one `readwrite` IndexedDB transaction over
+   `stops` + `meta`: delete all existing records for that operator, add the new
+   batch, and update that operator's meta hash/update date. If the transaction
+   aborts (error/quota), IndexedDB rolls it back and the previous batch remains.
+5. Only operators whose data changed are replaced; other operators stay intact.
 
 Query:
 
 1. Compute bounding box for selected radius `r` (25–100 m).
 2. Enumerate p7 geohash cells overlapping the bbox (1–9 cells for 25–100 m,
    up to 16 at 200 m).
-3. Index range query per cell; collect candidates.
+3. For each operator, run an index range query on `byOperatorGeohash` with
+   `IDBKeyRange.bound([operator, cell], [operator, cell + "\uffff"])`; collect
+   candidates.
 4. Haversine filter `distance <= r`, sort ascending.
 
 Storage safety: call `navigator.storage.persist()` after install; handle
