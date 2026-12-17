@@ -35,9 +35,9 @@ schema and one client-side index.
 - **Geohash precision:** fixed at **p7** for every stop. At Hong Kong latitude a
   p7 cell is about 152.9 m (lat) × 141.5 m (lng). Radius changes never re-index.
 - **Client storage:** IndexedDB, ~15k stop records (~3–5 MB), safe for iOS Safari.
-  Compound primary key `[operator, stopId]`; geohash index
-  `[operator, geohash]`. Query 1–9 covering cells for 25–100 m, then
-  haversine-filter and sort by distance.
+  Compound primary key `[operator, stopId]`; index on `geohash` alone so one
+  range lookup per cell returns all operators. Query 1–9 covering cells for
+  25–100 m, then haversine-filter and sort by distance.
 - **Stop data flow:** scheduled backend crawler → static versioned snapshot files
   → app checks manifest/update time → downloads changed operator files →
   replaces that operator's local records (delete + re-add) and updates meta.
@@ -132,7 +132,8 @@ no separate `id` field is stored. If a UI needs a single string key, derive
 IndexedDB stores:
 
 - `stops`: keyPath `["operator", "stopId"]` (compound primary key); index
-  `byOperatorGeohash` on `["operator", "geohash"]`.
+  `byGeohash` on `"geohash"` (not compound with operator, so a cell lookup
+  returns stops from all operators in one query).
 - `meta`: keyed by operator, storing last update date/time, data hash/version,
   stop count, and last successful check time; plus a global schema version.
 
@@ -152,9 +153,10 @@ Query:
 1. Compute bounding box for selected radius `r` (25–100 m).
 2. Enumerate p7 geohash cells overlapping the bbox (1–9 cells for 25–100 m,
    up to 16 at 200 m).
-3. For each operator, run an index range query on `byOperatorGeohash` with
-   `IDBKeyRange.bound([operator, cell], [operator, cell + "\uffff"])`; collect
-   candidates.
+3. For each cell, run one index range query on `byGeohash` with
+   `IDBKeyRange.bound(cell, cell + "\uffff")`; this returns stops from all
+   operators in that cell. Collect candidates (filter by enabled operators in
+   memory if the UI later supports operator toggles).
 4. Haversine filter `distance <= r`, sort ascending.
 
 Storage safety: call `navigator.storage.persist()` after install; handle
