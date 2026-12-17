@@ -2,7 +2,7 @@
 
 A Progressive Web App (PWA) that uses your current location to find nearby Hong Kong bus stops and show live arrival times (ETAs).
 
-> **Status:** Design and planning complete; implementation has not started yet.
+> **Status:** Stops crawler implemented; PWA client not yet started.
 
 ## Planned features
 
@@ -24,10 +24,10 @@ Scheduled crawler (Node/TypeScript CLI, CI/cron)
         ▼
 Static snapshot files on static hosting
   /stops/manifest.json
-  /stops/v/<version>/kmb.json
-  /stops/v/<version>/ctb.json
-  /stops/v/<version>/nlb.json
-  /stops/v/<version>/gmb.json
+  /stops/kmb.json
+  /stops/ctb.json
+  /stops/nlb.json
+  /stops/gmb.json
         │
         ▼
 PWA checks manifest → downloads changed files → rebuilds IndexedDB index atomically
@@ -40,9 +40,9 @@ Nearby stop query (p7 geohash index + haversine filter) → live ETA requests to
 
 - **Fixed p7 geohash** on every stop (~153 m × 141 m cell in Hong Kong). The search radius is a runtime setting; changing it does not require re-indexing.
 - **IndexedDB** stores stop records and the spatial index. The dataset is small (~15k stops, ~3–5 MB), well within iOS Safari limits.
-- **Stop data flow:** a scheduled backend job builds versioned static snapshot files and publishes them to static hosting; the app checks the last update time and downloads/replaces only when needed.
+- **Stop data flow:** a scheduled backend job crawls online sources, keeps only the latest stop file per operator, and updates the manifest entry (`count`, `sha256`, `updatedAt`) only when that operator's content hash changes. The app downloads an operator's file only when its manifest `updatedAt` is later than the operator's last stored update time (or no local data exists), then verifies the downloaded bytes against `sha256` before replacing that operator's records atomically.
 - **ETAs are queried live from the browser** directly against operator APIs (all support CORS).
-- **Stop-detail cache** on the crawler side avoids re-fetching per-stop details for Citybus/GMB on every crawl.
+- **Fresh stop data every crawl:** each scheduled crawl fetches stops and per-stop details for all operators from source; there is no persistent crawler cache.
 - **Tech stack:** TypeScript, Vite, `vite-plugin-pwa`, `idb`, Vitest.
 
 ## Documentation
@@ -55,7 +55,11 @@ Nearby stop query (p7 geohash index + haversine filter) → live ETA requests to
 ## Repository layout
 
 ```text
+.github/workflows/    Scheduled stop crawler workflow
 docs/                 API research, specifications, design and plan documents
+src/shared/           Shared types, geohash helpers
+src/crawler/          HTTP client, operator adapters, snapshot writer, CLI
+tests/                Vitest tests
 count_stops.sh        Helper script that counts stops per operator from public APIs
 README.md
 ```
@@ -63,8 +67,6 @@ README.md
 Planned application layout (not yet created):
 
 ```text
-src/shared/           Shared types, geohash helpers
-src/crawler/          HTTP client, stop-detail cache, operator adapters, snapshot writer, CLI
 src/app/              PWA UI, IndexedDB storage, nearby query, ETA adapters
 public/stops/         Generated static stop snapshots and manifest
 ```
@@ -81,7 +83,7 @@ public/stops/         Generated static stop snapshots and manifest
 - Node.js 20+
 - npm
 
-Development commands (once the crawler scaffold is implemented):
+Development commands:
 
 ```bash
 npm install
