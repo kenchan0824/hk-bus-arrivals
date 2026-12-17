@@ -22,6 +22,7 @@
 - Only the latest stop file per operator is kept at `stops/<operator>.json`; there are no versioned directories. `manifest.json` is replaced atomically (temp file + rename) after changed files are written.
 - Standard stop file shape: `{ operator, stops }` — no volatile timestamps inside stop files.
 - Manifest shape is a direct operator map: `{ kmb?: { count, sha256, updatedAt }, ctb?: ..., nlb?: ..., gmb?: ... }` with no `schemaVersion`, `version`, `url`, or top-level `updatedAt`.
+- Client update trigger: per operator, download only when the manifest `updatedAt` is later than the last stored update time (or no local data exists); same/older timestamps skip the download. After downloading, verify the bytes match the manifest `sha256`.
 - Test files use fake HTTP responses; no test may make live network requests.
 
 ## Review Focus

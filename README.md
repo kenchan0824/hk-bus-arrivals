@@ -40,7 +40,7 @@ Nearby stop query (p7 geohash index + haversine filter) → live ETA requests to
 
 - **Fixed p7 geohash** on every stop (~153 m × 141 m cell in Hong Kong). The search radius is a runtime setting; changing it does not require re-indexing.
 - **IndexedDB** stores stop records and the spatial index. The dataset is small (~15k stops, ~3–5 MB), well within iOS Safari limits.
-- **Stop data flow:** a scheduled backend job crawls online sources, keeps only the latest stop file per operator, and updates the manifest entry (`count`, `sha256`, `updatedAt`) only when that operator's content hash changes. The app downloads an operator's file only when its manifest `updatedAt` differs from local meta, then verifies the downloaded bytes against `sha256` before replacing that operator's records atomically.
+- **Stop data flow:** a scheduled backend job crawls online sources, keeps only the latest stop file per operator, and updates the manifest entry (`count`, `sha256`, `updatedAt`) only when that operator's content hash changes. The app downloads an operator's file only when its manifest `updatedAt` is later than the operator's last stored update time (or no local data exists), then verifies the downloaded bytes against `sha256` before replacing that operator's records atomically.
 - **ETAs are queried live from the browser** directly against operator APIs (all support CORS).
 - **Fresh stop data every crawl:** each scheduled crawl fetches stops and per-stop details for all operators from source; there is no persistent crawler cache.
 - **Tech stack:** TypeScript, Vite, `vite-plugin-pwa`, `idb`, Vitest.

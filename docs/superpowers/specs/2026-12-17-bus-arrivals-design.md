@@ -39,9 +39,10 @@ schema and one client-side index.
   range lookup per cell returns all operators. Query 1–9 covering cells for
   25–100 m, then haversine-filter and sort by distance.
 - **Stop data flow:** scheduled backend crawler → static latest-per-operator
-  stop files + manifest → app checks each operator's `updatedAt` → downloads
-  changed operator files → verifies downloaded `sha256` → replaces that
-  operator's local records (delete + re-add) and updates meta.
+  stop files + manifest → app downloads an operator's file only when the
+  manifest `updatedAt` is later than its last stored update time → verifies
+  downloaded `sha256` → replaces that operator's local records (delete +
+  re-add) and updates meta.
 - **ETAs:** fetched live by the app directly from operator APIs; all four APIs
   send `access-control-allow-origin: *`.
 - **Crawler concurrency:** operator adapters run in parallel (bounded by
@@ -156,17 +157,20 @@ IndexedDB stores:
 - `stops`: keyPath `["operator", "stopId"]` (compound primary key); index
   `byGeohash` on `"geohash"` (not compound with operator, so a cell lookup
   returns stops from all operators in one query).
-- `meta`: keyed by operator, storing that operator's `updatedAt`, `sha256`,
-  stop count, and last successful check time.
+- `meta`: keyed by operator, storing the server `updatedAt` applied during the
+  last successful update, `sha256`, stop count, and last successful check time.
 
 No `datasetId` or staging dataset is used. Update flow:
 
 1. On app open (at most once per day) and on manual refresh, fetch manifest
    with no-cache revalidation.
 2. For each operator in the manifest, compare `entry.updatedAt` with
-   `meta[operator]?.updatedAt`. If missing or different, download
-   `stops/<operator>.json?v=<entry.sha256>`. If equal, skip entirely (no
-   download, no IndexedDB writes; optionally update last checked time).
+   `meta[operator]?.updatedAt`. Download `stops/<operator>.json?v=<entry.sha256>`
+   only when there is no local meta for that operator or the server
+   `entry.updatedAt` is **later** than the last stored update time
+   (`Date.parse(entry.updatedAt) > Date.parse(meta[operator].updatedAt)`).
+   If the server timestamp is the same or older, skip entirely (no download,
+   no IndexedDB writes; optionally update last checked time).
 3. After download, compute the SHA-256 of the downloaded bytes. If it does not
    match `entry.sha256`, discard the download and keep the previous data.
 4. If it matches:
