@@ -216,6 +216,51 @@ describe("crawlAndPublish", () => {
     expect(summary.manifest.gmb).toEqual(seed.gmb);
   });
 
+  it("fails an operator when its stop count drops by more than 10 from the manifest", async () => {
+    const outDir = await tempOutDir();
+    const oldStops = Array.from({ length: 12 }, (_, i) => makeStop("kmb", `old-${i}`));
+    const seed = await writeSnapshot(outDir, { kmb: oldStops }, new Date("2026-12-16T00:00:00Z"));
+    const adapter: StopSourceAdapter = {
+      operator: "kmb",
+      async fetchStops() {
+        return [rawStop("kmb", "new-1")];
+      },
+    };
+
+    const summary = await crawlAndPublish({
+      outDir,
+      operators: ["kmb"],
+      adapters: { kmb: adapter },
+    });
+
+    expect(summary.outcomes).toEqual([
+      { operator: "kmb", ok: false, error: "Stop count dropped from 12 to 1" },
+    ]);
+    expect(summary.manifest.kmb).toEqual(seed.kmb);
+  });
+
+  it("allows a stop count drop of 10 from the manifest", async () => {
+    const outDir = await tempOutDir();
+    const oldStops = Array.from({ length: 12 }, (_, i) => makeStop("kmb", `old-${i}`));
+    await writeSnapshot(outDir, { kmb: oldStops }, new Date("2026-12-16T00:00:00Z"));
+    const adapter: StopSourceAdapter = {
+      operator: "kmb",
+      async fetchStops() {
+        return [rawStop("kmb", "new-1"), rawStop("kmb", "new-2")];
+      },
+    };
+
+    const summary = await crawlAndPublish({
+      outDir,
+      operators: ["kmb"],
+      adapters: { kmb: adapter },
+    });
+
+    expect(summary.outcomes).toEqual([
+      expect.objectContaining({ operator: "kmb", ok: true, count: 2 }),
+    ]);
+  });
+
   it("runs only the requested operators", async () => {
     const outDir = await tempOutDir();
     const calls: Operator[] = [];

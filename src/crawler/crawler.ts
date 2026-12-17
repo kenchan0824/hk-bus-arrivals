@@ -8,7 +8,7 @@
 import type { HttpClient } from "./http";
 import { createHttpClient, mapWithConcurrency } from "./http";
 import { normalizeStops } from "./normalize";
-import { buildStopFile, writeSnapshot } from "./snapshot";
+import { buildStopFile, readManifest, writeSnapshot } from "./snapshot";
 import { kmbAdapter } from "./adapters/kmb";
 import { ctbAdapter } from "./adapters/ctb";
 import { nlbAdapter } from "./adapters/nlb";
@@ -38,6 +38,7 @@ export interface CrawlSummary {
 const DEFAULT_OPERATORS: Operator[] = ["kmb", "ctb", "nlb", "gmb"];
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_OPERATOR_CONCURRENCY = 4;
+const MAX_STOP_COUNT_DROP = 10;
 
 const DEFAULT_ADAPTERS: Record<Operator, StopSourceAdapter> = {
   kmb: kmbAdapter,
@@ -61,6 +62,7 @@ export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSumma
   };
 
   const http = (options.createHttpClient ?? (() => createHttpClient()))();
+  const previous = await readManifest(options.outDir);
 
   const results = await mapWithConcurrency(
     requestedOperators,
@@ -85,6 +87,10 @@ export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSumma
         const { stops } = normalizeStops(operator, raw);
         if (stops.length === 0) {
           throw new Error("No stops returned");
+        }
+        const previousCount = previous?.[operator]?.count;
+        if (previousCount !== undefined && previousCount - stops.length > MAX_STOP_COUNT_DROP) {
+          throw new Error(`Stop count dropped from ${previousCount} to ${stops.length}`);
         }
         const built = buildStopFile(operator, stops);
         return {
