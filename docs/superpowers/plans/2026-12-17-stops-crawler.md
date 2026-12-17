@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build a scheduled Node/TypeScript crawler that fetches stops from all four Hong Kong bus operators, normalizes them into the common `Stop` schema with fixed p7 geohashes, and publishes versioned static snapshot files plus a manifest.
+**Goal:** Build a scheduled Node/TypeScript crawler that fetches stops from all four Hong Kong bus operators, normalizes them into the common `Stop` schema with fixed p7 geohashes, and publishes the latest static stop file per operator plus a manifest.
 
-**Architecture:** A CLI crawler (`src/crawler/cli.ts`) runs operator adapters in parallel (bounded by operator concurrency, with each adapter using bounded request concurrency), fetches fresh stop data on every crawl, normalizes/dedupes/validates records, and writes immutable per-operator JSON files under `v/<version>/` plus an atomically replaced `manifest.json`. Successful operators update their manifest entries; failed operators keep their previous entry. A GitHub Actions cron job runs the crawler periodically and commits changed snapshots for static hosting.
+**Architecture:** A CLI crawler (`src/crawler/cli.ts`) runs operator adapters in parallel (bounded by operator concurrency, with each adapter using bounded request concurrency), fetches fresh stop data on every crawl, normalizes/dedupes/validates records, and writes latest-only per-operator JSON files at `<operator>.json` plus an atomically replaced `manifest.json`. Only operators whose content hash changed are written and get a new manifest entry/`updatedAt`; unchanged operators are skipped entirely, and failed operators keep their previous entry and file. A GitHub Actions cron job runs the crawler periodically and commits changed snapshots for static hosting.
 
 **Tech Stack:** TypeScript, Node 20+ (built-in `fetch`), `tsx` for CLI execution, Vitest for tests, `node:crypto` for hashing.
 
@@ -19,8 +19,9 @@
 - Crawler requests must set `Accept: application/json` and a browser-compatible `User-Agent` (KMB returns 403 without one).
 - No persistent crawler cache: every crawl fetches fresh stop data for every operator.
 - Politeness: max request concurrency 4–6 per adapter; retry only network errors, timeouts, 429, and 5xx.
-- Versioned snapshot files are content-addressed and immutable; `manifest.json` is replaced atomically (temp file + rename) after files are written.
-- Standard stop file shape: `{ schemaVersion: 1, operator, stops }` — no volatile timestamps inside versioned files.
+- Only the latest stop file per operator is kept at `stops/<operator>.json`; there are no versioned directories. `manifest.json` is replaced atomically (temp file + rename) after changed files are written.
+- Standard stop file shape: `{ operator, stops }` — no volatile timestamps inside stop files.
+- Manifest shape is a direct operator map: `{ kmb?: { count, sha256, updatedAt }, ctb?: ..., nlb?: ..., gmb?: ... }` with no `schemaVersion`, `version`, `url`, or top-level `updatedAt`.
 - Test files use fake HTTP responses; no test may make live network requests.
 
 ## Review Focus
@@ -29,7 +30,7 @@
 - One operator adapter throws or returns zero stops while others succeed → successful operators still publish; failed operator's previous manifest entry is retained; operator tasks that run in parallel must not reject the whole batch.
 - Every crawl fetches fresh stop data for all operators (no persistent cache) → Citybus and GMB refetch each unique stop's detail on each run, picking up renamed, relocated, re-enabled, or disabled stops; no stop data persists between runs.
 - Duplicate stop IDs across routes, string coordinates, non-finite/out-of-range coordinates, or empty names → adapters convert types, normalization dedupes keeping first occurrence, drops invalid rows, and reports `skipped`.
-- Snapshot write interrupted or unchanged data → manifest is written last via temp+rename, unchanged operator keeps its entry/version, and `.tmp` files are not left behind.
+- Snapshot write interrupted or unchanged data → manifest is written last via temp+rename only when an entry changed (or on first run), an unchanged operator keeps its entry and neither its file nor the manifest is rewritten, a missing operator file with an unchanged hash is restored without rewriting the manifest, and `.tmp` files are not left behind.
 
 ---
 
@@ -49,9 +50,9 @@
 - Produces:
   - `type Operator = "kmb" | "ctb" | "nlb" | "gmb"`
   - `interface Stop { operator: Operator; stopId: string; nameEn: string; nameTc?: string; nameSc?: string; lat: number; lng: number; geohash: string }`
-  - `interface StopFile { schemaVersion: 1; operator: Operator; stops: Stop[] }`
-  - `interface OperatorManifestEntry { version: string; url: string; count: number; sha256: string; sourceGeneratedAt?: string }`
-  - `interface StopsManifest { schemaVersion: 1; updatedAt: string; operators: Partial<Record<Operator, OperatorManifestEntry>> }`
+  - `interface StopFile { operator: Operator; stops: Stop[] }`
+  - `interface OperatorManifestEntry { count: number; sha256: string; updatedAt: string }`
+  - `type StopsManifest = Partial<Record<Operator, OperatorManifestEntry>>`
   - `encodeGeohash(lat: number, lng: number, precision?: number): string` (default precision 7)
 
 - [ ] **Step 1: Create project config files**
@@ -428,7 +429,7 @@ git commit -m "normalize and validate crawler stops with p7 geohash"
 **Interfaces:**
 - Consumes: `Operator`, `Stop`, `StopFile`, `OperatorManifestEntry`, `StopsManifest`, `node:fs/promises`, `node:crypto`.
 - Produces:
-  - `interface BuiltStopFile { file: StopFile; bytes: string; version: string; sha256: string }`
+  - `interface BuiltStopFile { file: StopFile; bytes: string; sha256: string }`
   - `buildStopFile(operator: Operator, stops: Stop[]): BuiltStopFile`
   - `readManifest(outDir: string): Promise<StopsManifest | null>`
   - `writeSnapshot(outDir: string, updates: Partial<Record<Operator, Stop[]>>, now?: Date): Promise<StopsManifest>`
@@ -436,12 +437,15 @@ git commit -m "normalize and validate crawler stops with p7 geohash"
 - [ ] **Step 1: Write failing snapshot tests**
 
 Use temp directories. Assertions:
-- `buildStopFile("kmb", stops)` serializes `{ schemaVersion: 1, operator: "kmb", stops }` as compact JSON (`JSON.stringify`), `sha256` is 64 hex chars matching actual sha256 of `bytes`, `version` is first 16 chars of `sha256`; building same stops twice gives identical version/bytes; changing a stop name changes version.
-- `writeSnapshot(out, { kmb: stops }, new Date("2026-12-17T00:00:00Z"))` writes `v/<version>/kmb.json` whose contents equal `bytes`, and `manifest.json` with `schemaVersion: 1`, `updatedAt` matching now, `operators.kmb` matching `{ version, url: "v/<version>/kmb.json", count, sha256 }`.
-- Calling `writeSnapshot` again with same kmb stops and a later date leaves `updatedAt` unchanged (from first call) and same entry.
-- Updating only `ctb` with a later date keeps kmb entry untouched, adds ctb entry, updates `updatedAt`.
-- `readManifest` missing dir/file returns `null`.
-- After successful write, no `.tmp` files remain in `outDir`.
+- `buildStopFile("kmb", stops)` serializes `{ operator: "kmb", stops }` as compact JSON (`JSON.stringify`), `sha256` is 64 hex chars matching actual sha256 of `bytes`; building same stops twice gives identical bytes/hash; changing a stop name changes the hash.
+- `writeSnapshot(out, { kmb: stops }, new Date("2026-12-17T00:00:00Z"))` writes `kmb.json` whose contents equal `bytes`, and `manifest.json` equal to `{ kmb: { count, sha256, updatedAt: "2026-12-17T00:00:00.000Z" } }`.
+- Calling `writeSnapshot` again with same kmb stops and a later date leaves the operator file and manifest untouched (mtimes unchanged) and returns the same manifest.
+- If `kmb.json` is deleted while the hash is unchanged, `writeSnapshot` restores it without rewriting the manifest.
+- Updating only `ctb` with a later date keeps the kmb entry untouched, adds the ctb entry, and writes only the changed operator file.
+- Updating kmb content changes its `sha256` and `updatedAt`.
+- Empty updates are ignored; a first run still writes `{}` to `manifest.json`.
+- `readManifest` missing dir/file returns `null`; malformed JSON or invalid entries/old manifest shape throws.
+- After successful write, no `.tmp` files remain in `outDir` and no versioned directories exist.
 
 - [ ] **Step 2: Run tests to verify they fail**
 
@@ -450,14 +454,14 @@ Expected: FAIL because module does not exist.
 
 - [ ] **Step 3: Implement `src/crawler/snapshot.ts`**
 
-- `buildStopFile`: `bytes = JSON.stringify({ schemaVersion: 1, operator, stops })`; sha256 hex; version = `sha256.slice(0, 16)`.
-- `readManifest`: return `null` for `ENOENT`; otherwise parse JSON and validate `schemaVersion === 1` and `operators` object (throw on malformed existing manifest to avoid corrupting it).
+- `buildStopFile`: `bytes = JSON.stringify({ operator, stops })`; `sha256` = 64-char hex SHA-256 of `bytes`.
+- `readManifest`: return `null` for `ENOENT`; otherwise parse JSON and validate it is an object whose keys are known operators and whose entries each have a non-negative integer `count`, 64-char lowercase hex `sha256`, and valid date-string `updatedAt` (throw on malformed/old-shape existing manifest to avoid corrupting it).
 - `writeSnapshot`:
-  1. Read previous manifest or initialize `{ schemaVersion: 1, updatedAt: "", operators: {} }`.
-  2. Determine processing order of `updates` keys; for each operator with `stops.length > 0` (empty updates ignored), build file, `mkdir(v/${version}, { recursive: true })`, write file if missing (write temp + rename), compute entry.
-  3. Compare each new entry JSON string to previous entry; track `changed`.
-  4. If first manifest (`updatedAt === ""`) or `changed`, set `updatedAt = (now ?? new Date()).toISOString()`.
-  5. Write manifest temp file `${outDir}/manifest.json.tmp` then rename to `manifest.json`; return manifest.
+  1. `mkdir(outDir, { recursive: true })`; read previous manifest (treat `null` as `{}`).
+  2. For each operator in `updates` with `stops.length > 0` (empty updates ignored), build the file.
+     - If `previous[operator].sha256 === built.sha256`: leave the entry untouched; write `<operator>.json` (temp + rename) only if the file is missing.
+     - Otherwise: write `<operator>.json` (temp + rename), set `manifest[operator] = { count: stops.length, sha256: built.sha256, updatedAt: (now ?? new Date()).toISOString() }`, and mark changed.
+  3. If there was no previous manifest or any operator changed, write `${outDir}/manifest.json.tmp` then rename to `manifest.json`; otherwise do not touch `manifest.json`. Return the manifest.
 
 - [ ] **Step 4: Run tests and typecheck**
 
@@ -468,7 +472,7 @@ Expected: PASS.
 
 ```bash
 git add src/crawler/snapshot.ts tests/crawler/snapshot.test.ts
-git commit -m "write versioned stop snapshots and atomic manifest"
+git commit -m "write latest-only stop snapshots and atomic manifest"
 ```
 
 ---
@@ -485,7 +489,7 @@ git commit -m "write versioned stop snapshots and atomic manifest"
 - Consumes: all adapters, `HttpClient`, `createHttpClient`, `normalizeStops`, `writeSnapshot`, `readManifest`, types.
 - Produces:
   - `interface CrawlOptions { outDir: string; operators?: Operator[]; concurrency?: number; operatorConcurrency?: number; adapters?: Partial<Record<Operator, StopSourceAdapter>>; createHttpClient?: () => HttpClient; now?: () => Date }`
-  - `type OperatorOutcome = { operator: Operator; ok: true; count: number; version: string } | { operator: Operator; ok: false; error: string }`
+  - `type OperatorOutcome = { operator: Operator; ok: true; count: number; sha256: string } | { operator: Operator; ok: false; error: string }`
   - `interface CrawlSummary { manifest: StopsManifest; outcomes: OperatorOutcome[] }`
   - `crawlAndPublish(options: CrawlOptions): Promise<CrawlSummary>`
   - `parseArgs(argv: string[]): { outDir: string; operators: Operator[]; concurrency: number; operatorConcurrency: number; help: boolean }`
@@ -496,7 +500,7 @@ git commit -m "write versioned stop snapshots and atomic manifest"
 - all operators succeed → outcomes all `ok: true`, manifest contains entries/files for each.
 - operators run in parallel: two fake adapters each wait on a shared barrier that only resolves once both have started; with default options both complete (a sequential orchestrator would deadlock/time out). Outcomes remain in requested operator order.
 - `operatorConcurrency: 1` runs adapters one at a time (track start/finish order).
-- one adapter throws while another succeeds → successful operator updated; failed operator's previous manifest entry/version preserved; outcome for failed is `{ ok: false, error: <message> }`; previously unchanged operator entry untouched; parallel sibling still publishes.
+- one adapter throws while another succeeds → successful operator updated; failed operator's previous manifest entry preserved; outcome for failed is `{ ok: false, error: <message> }`; previously unchanged operator entry untouched; parallel sibling still publishes.
 - adapter returns `[]` → treated as failure (`ok: false`), existing entry preserved.
 - `operators: ["kmb"]` only runs kmb adapter.
 
@@ -517,7 +521,7 @@ Expected: FAIL because modules do not exist.
 - Default adapter map: `{ kmb: kmbAdapter, ctb: ctbAdapter, nlb: nlbAdapter, gmb: gmbAdapter }`. Default operators: `["kmb","ctb","nlb","gmb"]`; default per-adapter request `concurrency: 4`; default `operatorConcurrency: 4`.
 - Create `http = (options.createHttpClient ?? createHttpClient)()`.
 - Run requested operators **in parallel** with `mapWithConcurrency(requestedOperators, operatorConcurrency, async (operator) => { ... })`. Each worker catches its own errors and returns `{ outcome, stops? }` so one failure never rejects the batch; `mapWithConcurrency` preserves outcome order matching the requested operator list.
-  - Worker: if no adapter, return `{ outcome: { operator, ok: false, error: ... } }`; call `adapter.fetchStops({ getJson: (url) => http.getJson(url), concurrency })`; `normalizeStops(operator, raw)`; if `stops.length === 0` throw `Error("No stops returned")`; compute `built = buildStopFile(operator, stops)` for the outcome `version`; return `{ outcome: { operator, ok: true, count: stops.length, version: built.version }, stops }`.
+  - Worker: if no adapter, return `{ outcome: { operator, ok: false, error: ... } }`; call `adapter.fetchStops({ getJson: (url) => http.getJson(url), concurrency })`; `normalizeStops(operator, raw)`; if `stops.length === 0` throw `Error("No stops returned")`; compute `built = buildStopFile(operator, stops)` for the outcome hash; return `{ outcome: { operator, ok: true, count: stops.length, sha256: built.sha256 }, stops }`.
   - No persistent state is shared between workers or runs; every crawl fetches fresh stop data from the operator APIs.
   - Note: total in-flight requests can reach `operatorConcurrency × concurrency` (default 16), spread across three hostnames (Citybus and NLB share `rt.data.gov.hk`); users can pass `--operator-concurrency 1` to serialize operators or lower `--concurrency` if rate-limited.
 - After all workers settle, build `updates` from successful results and call `manifest = await writeSnapshot(outDir, updates, now?.())`; return `{ manifest, outcomes }` in requested order.
@@ -525,7 +529,7 @@ Expected: FAIL because modules do not exist.
 - [ ] **Step 4: Implement `src/crawler/cli.ts`**
 
 - Parse `--out`, `--operators` (comma-separated), `--concurrency` (positive integer), `--operator-concurrency` (positive integer, default 4), `--help`; throw on unknown flags/operators.
-- `main()`: if help print usage lines and exit 0; else run `crawlAndPublish`, print one line per outcome (`kmb ok 7012 stops` or `ctb failed: ...`), print `manifest updatedAt`, exit 1 if any `ok: false`, else 0. Only invoke `main()` when executed directly (`import.meta.url` check) so tests can import `parseArgs`.
+- `main()`: if help print usage lines and exit 0; else run `crawlAndPublish`, print one line per outcome (`kmb ok 7012 stops` or `ctb failed: ...`), print `manifest updatedAt` as the latest per-operator `updatedAt` (or `none` if empty), exit 1 if any `ok: false`, else 0. Only invoke `main()` when executed directly (`import.meta.url` check) so tests can import `parseArgs`.
 
 - [ ] **Step 5: Run tests, typecheck, and help smoke test**
 

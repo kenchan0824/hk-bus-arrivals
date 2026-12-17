@@ -1,6 +1,7 @@
 // CLI entry point (`npm run crawl`). Parses flags, runs crawlAndPublish,
-// and prints one outcome line per operator plus the manifest update time.
-// Exits 1 if any operator failed. parseArgs is exported for tests.
+// and prints one outcome line per operator plus the latest per-operator
+// manifest update time. Exits 1 if any operator failed. parseArgs is
+// exported for tests.
 
 import { pathToFileURL } from "node:url";
 import type { Operator } from "../shared/types";
@@ -128,7 +129,12 @@ async function main(): Promise<void> {
       console.log(`${outcome.operator} failed: ${outcome.error}`);
     }
   }
-  console.log(`manifest updatedAt: ${summary.manifest.updatedAt}`);
+  const updatedAt = Object.values(summary.manifest)
+    .map((entry) => entry?.updatedAt)
+    .filter((value): value is string => typeof value === "string")
+    .sort()
+    .at(-1);
+  console.log(`manifest updatedAt: ${updatedAt ?? "none"}`);
   process.exitCode = summary.outcomes.some((outcome) => !outcome.ok) ? 1 : 0;
 }
 

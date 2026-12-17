@@ -84,15 +84,15 @@ describe("crawlAndPublish", () => {
       expect.objectContaining({ operator: "gmb", ok: true, count: 2 }),
     ]);
     for (const operator of operators) {
-      const entry = summary.manifest.operators[operator];
+      const entry = summary.manifest[operator];
       expect(entry).toBeDefined();
       if (!entry) continue;
       expect(entry.count).toBe(2);
       expect(summary.outcomes.find((o) => o.operator === operator)).toMatchObject({
         ok: true,
-        version: entry.version,
+        sha256: entry.sha256,
       });
-      expect(await exists(join(outDir, entry.url))).toBe(true);
+      expect(await exists(join(outDir, `${operator}.json`))).toBe(true);
     }
   });
 
@@ -183,11 +183,11 @@ describe("crawlAndPublish", () => {
       expect.objectContaining({ operator: "kmb", ok: true, count: 2 }),
       { operator: "ctb", ok: false, error: "ctb exploded" },
     ]);
-    expect(summary.manifest.updatedAt).toBe("2026-12-17T00:00:00.000Z");
-    expect(summary.manifest.operators.kmb?.version).not.toBe(seed.operators.kmb?.version);
-    expect(summary.manifest.operators.kmb?.count).toBe(2);
-    expect(summary.manifest.operators.ctb).toEqual(seed.operators.ctb);
-    expect(summary.manifest.operators.nlb).toEqual(seed.operators.nlb);
+    expect(summary.manifest.kmb?.updatedAt).toBe("2026-12-17T00:00:00.000Z");
+    expect(summary.manifest.kmb?.sha256).not.toBe(seed.kmb?.sha256);
+    expect(summary.manifest.kmb?.count).toBe(2);
+    expect(summary.manifest.ctb).toEqual(seed.ctb);
+    expect(summary.manifest.nlb).toEqual(seed.nlb);
   });
 
   it("treats an empty stop list as a failure and preserves the previous entry", async () => {
@@ -213,7 +213,7 @@ describe("crawlAndPublish", () => {
     expect(summary.outcomes).toEqual([
       { operator: "gmb", ok: false, error: "No stops returned" },
     ]);
-    expect(summary.manifest.operators.gmb).toEqual(seed.operators.gmb);
+    expect(summary.manifest.gmb).toEqual(seed.gmb);
   });
 
   it("runs only the requested operators", async () => {
@@ -242,6 +242,6 @@ describe("crawlAndPublish", () => {
     expect(summary.outcomes).toEqual([
       expect.objectContaining({ operator: "kmb", ok: true, count: 1 }),
     ]);
-    expect(Object.keys(summary.manifest.operators)).toEqual(["kmb"]);
+    expect(Object.keys(summary.manifest)).toEqual(["kmb"]);
   });
 });

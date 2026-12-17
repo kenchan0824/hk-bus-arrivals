@@ -27,7 +27,7 @@ export interface CrawlOptions {
 }
 
 export type OperatorOutcome =
-  | { operator: Operator; ok: true; count: number; version: string }
+  | { operator: Operator; ok: true; count: number; sha256: string }
   | { operator: Operator; ok: false; error: string };
 
 export interface CrawlSummary {
@@ -92,7 +92,7 @@ export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSumma
             operator,
             ok: true,
             count: stops.length,
-            version: built.version,
+            sha256: built.sha256,
           },
           stops,
         };

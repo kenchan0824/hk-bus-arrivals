@@ -1,9 +1,9 @@
-// Tests for snapshot publishing: content-addressed versions, versioned
-// file + atomic manifest writes, unchanged operators keeping entries and
-// updatedAt, and no leftover .tmp files.
+// Tests for snapshot publishing: latest-only per-operator files, atomic
+// manifest writes, hash-based change detection, unchanged operators left
+// untouched, missing-file restore, and no leftover .tmp files.
 
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -51,28 +51,31 @@ async function findTempFiles(dir: string): Promise<string[]> {
   return found;
 }
 
+async function setOldMtime(path: string, date: Date): Promise<void> {
+  await utimes(path, date, date);
+}
+
 describe("buildStopFile", () => {
-  it("serializes a compact stop file with a content-addressed version", () => {
+  it("serializes a compact stop file with a sha256 hash", () => {
     const built = buildStopFile("kmb", kmbStops);
-    const expectedBytes = JSON.stringify({ schemaVersion: 1, operator: "kmb", stops: kmbStops });
+    const expectedBytes = JSON.stringify({ operator: "kmb", stops: kmbStops });
     const expectedSha = createHash("sha256").update(expectedBytes).digest("hex");
 
     expect(built.bytes).toBe(expectedBytes);
     expect(built.sha256).toBe(expectedSha);
     expect(built.sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(built.version).toBe(expectedSha.slice(0, 16));
-    expect(built.file).toEqual({ schemaVersion: 1, operator: "kmb", stops: kmbStops });
+    expect(built.file).toEqual({ operator: "kmb", stops: kmbStops });
   });
 
-  it("is deterministic and changes version when stop content changes", () => {
+  it("is deterministic and changes the hash when stop content changes", () => {
     const first = buildStopFile("kmb", kmbStops);
     const second = buildStopFile("kmb", kmbStops);
-    expect(second.version).toBe(first.version);
+    expect(second.sha256).toBe(first.sha256);
     expect(second.bytes).toBe(first.bytes);
 
     const changedStops = [{ ...kmbStops[0], nameEn: "Central Station" }];
     const changed = buildStopFile("kmb", changedStops);
-    expect(changed.version).not.toBe(first.version);
+    expect(changed.sha256).not.toBe(first.sha256);
   });
 });
 
@@ -83,51 +86,79 @@ describe("readManifest", () => {
     expect(await readManifest(join(dir, "missing"))).toBeNull();
   });
 
-  it("throws on malformed manifest JSON or invalid schema", async () => {
+  it("throws on malformed JSON or invalid entries", async () => {
     const dir = await tempOutDir();
     await writeFile(join(dir, "manifest.json"), "{not json", "utf8");
     await expect(readManifest(dir)).rejects.toThrow();
 
-    await writeFile(join(dir, "manifest.json"), JSON.stringify({ schemaVersion: 2, operators: {} }), "utf8");
+    await writeFile(
+      join(dir, "manifest.json"),
+      JSON.stringify({ kmb: { count: "one", sha256: "abc", updatedAt: "yesterday" } }),
+      "utf8",
+    );
+    await expect(readManifest(dir)).rejects.toThrow();
+
+    await writeFile(
+      join(dir, "manifest.json"),
+      JSON.stringify({ schemaVersion: 1, updatedAt: "2026-12-17T00:00:00Z", operators: {} }),
+      "utf8",
+    );
     await expect(readManifest(dir)).rejects.toThrow();
   });
 });
 
 describe("writeSnapshot", () => {
-  it("writes versioned stop files and a manifest, with no temp files left behind", async () => {
+  it("writes latest-only stop files and a manifest, with no temp files left behind", async () => {
     const dir = await tempOutDir();
     const now = new Date("2026-12-17T00:00:00Z");
     const manifest = await writeSnapshot(dir, { kmb: kmbStops }, now);
 
     const built = buildStopFile("kmb", kmbStops);
-    const snapshotPath = join(dir, "v", built.version, "kmb.json");
-    expect(await readFile(snapshotPath, "utf8")).toBe(built.bytes);
+    expect(await readFile(join(dir, "kmb.json"), "utf8")).toBe(built.bytes);
 
-    const manifestOnDisk = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8"));
-    expect(manifestOnDisk).toEqual({
-      schemaVersion: 1,
-      updatedAt: "2026-12-17T00:00:00.000Z",
-      operators: {
-        kmb: {
-          version: built.version,
-          url: `v/${built.version}/kmb.json`,
-          count: 1,
-          sha256: built.sha256,
-        },
+    const expectedManifest = {
+      kmb: {
+        count: 1,
+        sha256: built.sha256,
+        updatedAt: "2026-12-17T00:00:00.000Z",
       },
-    });
-    expect(manifest).toEqual(manifestOnDisk);
+    };
+    const manifestOnDisk = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8"));
+    expect(manifestOnDisk).toEqual(expectedManifest);
+    expect(manifest).toEqual(expectedManifest);
+    expect((await readdir(dir)).sort()).toEqual(["kmb.json", "manifest.json"]);
     expect(await findTempFiles(dir)).toEqual([]);
   });
 
-  it("leaves updatedAt and entries unchanged when content is unchanged", async () => {
+  it("leaves the operator file and manifest untouched when content is unchanged", async () => {
     const dir = await tempOutDir();
     const first = await writeSnapshot(dir, { kmb: kmbStops }, new Date("2026-12-17T00:00:00Z"));
+    const old = new Date("2020-01-01T00:00:00Z");
+    const manifestPath = join(dir, "manifest.json");
+    const stopPath = join(dir, "kmb.json");
+    await setOldMtime(manifestPath, old);
+    await setOldMtime(stopPath, old);
+
     const second = await writeSnapshot(dir, { kmb: kmbStops }, new Date("2026-12-18T00:00:00Z"));
 
-    expect(second.updatedAt).toBe(first.updatedAt);
-    expect(second.operators.kmb).toEqual(first.operators.kmb);
+    expect(second).toEqual(first);
+    expect((await stat(manifestPath)).mtimeMs).toBe(old.getTime());
+    expect((await stat(stopPath)).mtimeMs).toBe(old.getTime());
     expect(await findTempFiles(dir)).toEqual([]);
+  });
+
+  it("restores a missing operator file without rewriting the manifest", async () => {
+    const dir = await tempOutDir();
+    await writeSnapshot(dir, { kmb: kmbStops }, new Date("2026-12-17T00:00:00Z"));
+    const old = new Date("2020-01-01T00:00:00Z");
+    const manifestPath = join(dir, "manifest.json");
+    await setOldMtime(manifestPath, old);
+    await rm(join(dir, "kmb.json"));
+
+    await writeSnapshot(dir, { kmb: kmbStops }, new Date("2026-12-18T00:00:00Z"));
+
+    expect(await readFile(join(dir, "kmb.json"), "utf8")).toBe(buildStopFile("kmb", kmbStops).bytes);
+    expect((await stat(manifestPath)).mtimeMs).toBe(old.getTime());
   });
 
   it("updates only changed operators while keeping untouched entries", async () => {
@@ -139,17 +170,30 @@ describe("writeSnapshot", () => {
       new Date("2026-12-18T00:00:00Z"),
     );
 
-    expect(second.updatedAt).toBe("2026-12-18T00:00:00.000Z");
-    expect(second.operators.kmb).toEqual(first.operators.kmb);
-    expect(second.operators.ctb?.count).toBe(1);
-    expect(second.operators.ctb?.url).toBe(`v/${second.operators.ctb?.version}/ctb.json`);
+    expect(second.kmb).toEqual(first.kmb);
+    expect(second.ctb).toEqual({
+      count: 1,
+      sha256: buildStopFile("ctb", ctbStops).sha256,
+      updatedAt: "2026-12-18T00:00:00.000Z",
+    });
+    expect(await readFile(join(dir, "ctb.json"), "utf8")).toBe(buildStopFile("ctb", ctbStops).bytes);
     expect(await findTempFiles(dir)).toEqual([]);
+  });
+
+  it("updates updatedAt when an operator's content changes", async () => {
+    const dir = await tempOutDir();
+    const first = await writeSnapshot(dir, { kmb: kmbStops }, new Date("2026-12-17T00:00:00Z"));
+    const changedStops = [{ ...kmbStops[0], nameEn: "Central Station" }];
+    const second = await writeSnapshot(dir, { kmb: changedStops }, new Date("2026-12-18T00:00:00Z"));
+
+    expect(second.kmb?.sha256).not.toBe(first.kmb?.sha256);
+    expect(second.kmb?.updatedAt).toBe("2026-12-18T00:00:00.000Z");
   });
 
   it("ignores empty updates", async () => {
     const dir = await tempOutDir();
     const manifest = await writeSnapshot(dir, { kmb: [] }, new Date("2026-12-17T00:00:00Z"));
-    expect(manifest.operators).toEqual({});
-    expect(manifest.updatedAt).toBe("2026-12-17T00:00:00.000Z");
+    expect(manifest).toEqual({});
+    expect(JSON.parse(await readFile(join(dir, "manifest.json"), "utf8"))).toEqual({});
   });
 });
