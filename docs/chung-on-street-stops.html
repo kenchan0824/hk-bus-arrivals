@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>KMB stops on Chung On Street, Tsuen Wan</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  html, body { margin: 0; height: 100%; font: 14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #map { height: 100%; }
+  .pin {
+    width: 24px; height: 24px; border-radius: 50%;
+    background: #d93025; color: #fff; border: 2px solid #fff;
+    box-shadow: 0 1px 4px rgba(0,0,0,.45);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 11px;
+  }
+  .leaflet-popup-content { margin: 10px 12px; }
+  .pop h3 { margin: 0 0 4px; font-size: 14px; }
+  .pop code { font-size: 12px; }
+  .pop .routes { margin-top: 4px; color: #333; }
+  .legend {
+    background: #fff; padding: 8px 10px; border-radius: 6px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.3); max-width: 280px; max-height: 70vh; overflow: auto;
+  }
+  .legend b { display: block; margin-bottom: 4px; }
+  .legend div { font-size: 12px; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const stops = [
+  { id: "1F934873940D1F49", lat: 22.372659, lng: 114.118190, routes: "290, 290A, 290E, 290X, 40, 59A, N260, N269, N290" },
+  { id: "2D33D39F61B74C5D", lat: 22.372563, lng: 114.118280, routes: "265M, 269M, 269P, 43B, 57M, 61M, 68A" },
+  { id: "CA8554613AAA6C49", lat: 22.372508, lng: 114.118359, routes: "260C, 278A, 278X, 58M, 67M, 69M, 69P, 73D, 73F, 73X" },
+  { id: "4F936D92E963B126", lat: 22.372327, lng: 114.118505, routes: "A31, E32A, NA31" },
+  { id: "CA793BE80FF68AE2", lat: 22.371951, lng: 114.118897, routes: "33R, 43P, 43X, 46S, 48X, 49X, 868, N36" },
+  { id: "5AF593F7A11180E2", lat: 22.371566, lng: 114.118883, routes: "290, 290A, 290E, 290X, 41R, 43B, 57M, 59A, N290, SP3" },
+  { id: "190BE384606CC1B5", lat: 22.371521, lng: 114.118929, routes: "A31, E32A, NA31" },
+  { id: "C7FC5050194509AE", lat: 22.371340, lng: 114.119103, routes: "260C, 58M, 58P, 61M, 67M, N252, N260" },
+  { id: "87668BC629020844", lat: 22.371286, lng: 114.119159, routes: "265M, 265P, 269M, 269P, 68A, 69M, N269" },
+  { id: "939E0C584E1A1C3C", lat: 22.371187, lng: 114.119252, routes: "235, 273C, 273P, 278A, 278P, 868" },
+  { id: "7019D5AE9C63EE72", lat: 22.371124, lng: 114.119312, routes: "278X, 33R, 39A, 40, 43P, 43X, 46S, 48X, 49X, 73D, 73F, 73X, 934A, N36" }
+];
+
+const map = L.map("map", { zoomControl: true }).fitBounds(stops.map(s => [s.lat, s.lng]), { padding: [60, 60] });
+L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+  maxZoom: 20,
+  subdomains: "abcd",
+  attribution: "&copy; OpenStreetMap contributors &copy; CARTO"
+}).addTo(map);
+
+stops.forEach((s, i) => {
+  const icon = L.divIcon({
+    className: "",
+    html: `<div class="pin">${i + 1}</div>`,
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
+    popupAnchor: [0, -12]
+  });
+  L.marker([s.lat, s.lng], { icon })
+    .addTo(map)
+    .bindPopup(
+      `<div class="pop">
+         <h3>${i + 1}. CHUNG ON STREET TSUEN WAN</h3>
+         <div>荃灣眾安街</div>
+         <div><code>${s.id}</code></div>
+         <div class="routes">${s.routes}</div>
+       </div>`
+    );
+});
+
+const legend = L.control({ position: "topright" });
+legend.onAdd = () => {
+  const div = L.DomUtil.create("div", "legend");
+  div.innerHTML = "<b>Chung On Street · 11 stops</b>" + stops.map((s, i) =>
+    `<div>${i + 1}. ${s.lat.toFixed(6)}, ${s.lng.toFixed(6)}</div>`).join("");
+  return div;
+};
+legend.addTo(map);
+</script>
+</body>
+</html>
