@@ -8,6 +8,7 @@ export interface StopDetails {
   nameSc?: string;
   lat: number;
   lng: number;
+  enabled?: boolean;
 }
 
 interface CacheFile {
@@ -22,6 +23,7 @@ function isValidDetails(value: unknown): value is StopDetails {
     typeof v.nameEn === "string" &&
     (v.nameTc === undefined || typeof v.nameTc === "string") &&
     (v.nameSc === undefined || typeof v.nameSc === "string") &&
+    (v.enabled === undefined || typeof v.enabled === "boolean") &&
     typeof v.lat === "number" &&
     Number.isFinite(v.lat) &&
     typeof v.lng === "number" &&
