@@ -34,20 +34,18 @@ export interface CrawlSummary {
 interface CrawlContext {
   outDir: string;
   adapters: Partial<Record<Operator, StopSourceAdapter>>;
-  http: Record<Operator, HttpClient>;
+  http: HttpClient;
   previous: StopsManifest | null;
   manifest: StopsManifest;
 }
 
 const OPERATORS: Operator[] = ["gmb", "ctb", "nlb", "kmb"];
 const REQUEST_CONCURRENCY: Record<Operator, number> = {
-  gmb: 2,
+  gmb: 8,
   ctb: 8,
   nlb: 4,
   kmb: 1,
 };
-const GMB_MIN_REQUEST_INTERVAL_MS = 100;
-const GMB_MAX_RETRIES = 5;
 const MAX_STOP_COUNT_DROP = 10;
 
 const DEFAULT_ADAPTERS: Record<Operator, StopSourceAdapter> = {
@@ -59,17 +57,10 @@ const DEFAULT_ADAPTERS: Record<Operator, StopSourceAdapter> = {
 
 export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSummary> {
   const previous = await readManifest(options.outDir);
-  const sharedHttp = (options.createHttpClient ?? createHttpClient)();
-  const gmbHttp = options.createHttpClient
-    ? sharedHttp
-    : createHttpClient({
-        minIntervalMs: GMB_MIN_REQUEST_INTERVAL_MS,
-        maxRetries: GMB_MAX_RETRIES,
-      });
   const context: CrawlContext = {
     outDir: options.outDir,
     adapters: { ...DEFAULT_ADAPTERS, ...options.adapters },
-    http: { kmb: sharedHttp, ctb: sharedHttp, nlb: sharedHttp, gmb: gmbHttp },
+    http: (options.createHttpClient ?? createHttpClient)(),
     previous,
     manifest: previous ?? {},
   };
@@ -97,7 +88,7 @@ async function crawlOperator(
       throw new Error(`No adapter registered for operator ${operator}`);
     }
     const raw = await adapter.fetchStops({
-      getJson: context.http[operator].getJson,
+      getJson: context.http.getJson,
       concurrency: REQUEST_CONCURRENCY[operator],
     });
     const { stops } = normalizeStops(operator, raw);
