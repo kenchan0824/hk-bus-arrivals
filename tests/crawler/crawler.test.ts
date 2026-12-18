@@ -1,7 +1,7 @@
-// Tests for the crawl orchestrator: parallel operator execution with
-// ordered outcomes, operatorConcurrency limits, failure isolation with
-// previous manifest entries preserved, empty results treated as failures,
-// and operator selection.
+// Tests for the crawl orchestrator: parallel execution of all operators
+// with fixed ordered outcomes, per-operator request concurrency defaults,
+// failure isolation with previous manifest entries preserved, and empty
+// results treated as failures.
 
 import { access, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -58,7 +58,7 @@ afterEach(() => {
 });
 
 describe("crawlAndPublish", () => {
-  it("crawls all requested operators and publishes their snapshot files", async () => {
+  it("crawls all operators and publishes their snapshot files", async () => {
     const outDir = await tempOutDir();
     const calls: Operator[] = [];
     const fakeAdapter = (operator: Operator): StopSourceAdapter => ({
@@ -74,7 +74,7 @@ describe("crawlAndPublish", () => {
       StopSourceAdapter
     >;
 
-    const summary = await crawlAndPublish({ outDir, operators, adapters });
+    const summary = await crawlAndPublish({ outDir, adapters });
 
     expect(calls.sort()).toEqual([...operators].sort());
     expect(summary.outcomes).toEqual([
@@ -96,7 +96,7 @@ describe("crawlAndPublish", () => {
     }
   });
 
-  it("runs operators in parallel by default and preserves requested outcome order", async () => {
+  it("runs all operators in parallel and preserves fixed outcome order", async () => {
     const outDir = await tempOutDir();
     let started = 0;
     let release!: () => void;
@@ -112,40 +112,21 @@ describe("crawlAndPublish", () => {
         return [rawStop(operator, "1")];
       },
     });
+    const operators: Operator[] = ["kmb", "ctb", "nlb", "gmb"];
+    const adapters = Object.fromEntries(
+      operators.map((op) => [op, barrierAdapter(op)]),
+    ) as Record<Operator, StopSourceAdapter>;
 
-    const summary = await crawlAndPublish({
-      outDir,
-      operators: ["ctb", "kmb"],
-      adapters: { ctb: barrierAdapter("ctb"), kmb: barrierAdapter("kmb") },
-    });
+    const summary = await crawlAndPublish({ outDir, adapters });
 
-    expect(started).toBe(2);
-    expect(summary.outcomes.map((outcome) => outcome.operator)).toEqual(["ctb", "kmb"]);
+    expect(started).toBe(4);
+    expect(summary.outcomes.map((outcome) => outcome.operator)).toEqual([
+      "kmb",
+      "ctb",
+      "nlb",
+      "gmb",
+    ]);
     expect(summary.outcomes.every((outcome) => outcome.ok)).toBe(true);
-  });
-
-  it("serializes operators when operatorConcurrency is 1", async () => {
-    const outDir = await tempOutDir();
-    const events: string[] = [];
-    const sequentialAdapter = (operator: Operator): StopSourceAdapter => ({
-      operator,
-      async fetchStops() {
-        events.push(`start:${operator}`);
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        events.push(`end:${operator}`);
-        return [rawStop(operator, "1")];
-      },
-    });
-
-    const summary = await crawlAndPublish({
-      outDir,
-      operators: ["kmb", "ctb"],
-      operatorConcurrency: 1,
-      adapters: { kmb: sequentialAdapter("kmb"), ctb: sequentialAdapter("ctb") },
-    });
-
-    expect(summary.outcomes.every((outcome) => outcome.ok)).toBe(true);
-    expect(events).toEqual(["start:kmb", "end:kmb", "start:ctb", "end:ctb"]);
   });
 
   it("keeps a failed operator's previous entry while publishing successful siblings", async () => {
@@ -171,23 +152,34 @@ describe("crawlAndPublish", () => {
         throw new Error("ctb exploded");
       },
     };
+    const okAdapter = (operator: Operator): StopSourceAdapter => ({
+      operator,
+      async fetchStops() {
+        return [rawStop(operator, "old")];
+      },
+    });
 
     const summary = await crawlAndPublish({
       outDir,
-      operators: ["kmb", "ctb"],
-      adapters: { kmb: kmbAdapter, ctb: ctbAdapter },
+      adapters: {
+        kmb: kmbAdapter,
+        ctb: ctbAdapter,
+        nlb: okAdapter("nlb"),
+        gmb: okAdapter("gmb"),
+      },
       now: () => new Date("2026-12-17T00:00:00Z"),
     });
 
     expect(summary.outcomes).toEqual([
       expect.objectContaining({ operator: "kmb", ok: true, count: 2 }),
       { operator: "ctb", ok: false, error: "ctb exploded" },
+      expect.objectContaining({ operator: "nlb", ok: true, count: 1 }),
+      expect.objectContaining({ operator: "gmb", ok: true, count: 1 }),
     ]);
     expect(summary.manifest.kmb?.updatedAt).toBe("2026-12-17T00:00:00.000Z");
     expect(summary.manifest.kmb?.sha256).not.toBe(seed.kmb?.sha256);
     expect(summary.manifest.kmb?.count).toBe(2);
     expect(summary.manifest.ctb).toEqual(seed.ctb);
-    expect(summary.manifest.nlb).toEqual(seed.nlb);
   });
 
   it("treats an empty stop list as a failure and preserves the previous entry", async () => {
@@ -203,14 +195,27 @@ describe("crawlAndPublish", () => {
         return [];
       },
     };
+    const okAdapter = (operator: Operator): StopSourceAdapter => ({
+      operator,
+      async fetchStops() {
+        return [rawStop(operator, "1")];
+      },
+    });
 
     const summary = await crawlAndPublish({
       outDir,
-      operators: ["gmb"],
-      adapters: { gmb: emptyAdapter },
+      adapters: {
+        kmb: okAdapter("kmb"),
+        ctb: okAdapter("ctb"),
+        nlb: okAdapter("nlb"),
+        gmb: emptyAdapter,
+      },
     });
 
     expect(summary.outcomes).toEqual([
+      expect.objectContaining({ operator: "kmb", ok: true }),
+      expect.objectContaining({ operator: "ctb", ok: true }),
+      expect.objectContaining({ operator: "nlb", ok: true }),
       { operator: "gmb", ok: false, error: "No stops returned" },
     ]);
     expect(summary.manifest.gmb).toEqual(seed.gmb);
@@ -226,15 +231,28 @@ describe("crawlAndPublish", () => {
         return [rawStop("kmb", "new-1")];
       },
     };
+    const okAdapter = (operator: Operator): StopSourceAdapter => ({
+      operator,
+      async fetchStops() {
+        return [rawStop(operator, "1")];
+      },
+    });
 
     const summary = await crawlAndPublish({
       outDir,
-      operators: ["kmb"],
-      adapters: { kmb: adapter },
+      adapters: {
+        kmb: adapter,
+        ctb: okAdapter("ctb"),
+        nlb: okAdapter("nlb"),
+        gmb: okAdapter("gmb"),
+      },
     });
 
     expect(summary.outcomes).toEqual([
       { operator: "kmb", ok: false, error: "Stop count dropped from 12 to 1" },
+      expect.objectContaining({ operator: "ctb", ok: true }),
+      expect.objectContaining({ operator: "nlb", ok: true }),
+      expect.objectContaining({ operator: "gmb", ok: true }),
     ]);
     expect(summary.manifest.kmb).toEqual(seed.kmb);
   });
@@ -249,44 +267,50 @@ describe("crawlAndPublish", () => {
         return [rawStop("kmb", "new-1"), rawStop("kmb", "new-2")];
       },
     };
-
-    const summary = await crawlAndPublish({
-      outDir,
-      operators: ["kmb"],
-      adapters: { kmb: adapter },
-    });
-
-    expect(summary.outcomes).toEqual([
-      expect.objectContaining({ operator: "kmb", ok: true, count: 2 }),
-    ]);
-  });
-
-  it("runs only the requested operators", async () => {
-    const outDir = await tempOutDir();
-    const calls: Operator[] = [];
-    const makeAdapter = (operator: Operator): StopSourceAdapter => ({
+    const okAdapter = (operator: Operator): StopSourceAdapter => ({
       operator,
       async fetchStops() {
-        calls.push(operator);
         return [rawStop(operator, "1")];
       },
     });
 
     const summary = await crawlAndPublish({
       outDir,
-      operators: ["kmb"],
       adapters: {
-        kmb: makeAdapter("kmb"),
-        ctb: makeAdapter("ctb"),
-        nlb: makeAdapter("nlb"),
-        gmb: makeAdapter("gmb"),
+        kmb: adapter,
+        ctb: okAdapter("ctb"),
+        nlb: okAdapter("nlb"),
+        gmb: okAdapter("gmb"),
       },
     });
 
-    expect(calls).toEqual(["kmb"]);
     expect(summary.outcomes).toEqual([
-      expect.objectContaining({ operator: "kmb", ok: true, count: 1 }),
+      expect.objectContaining({ operator: "kmb", ok: true, count: 2 }),
+      expect.objectContaining({ operator: "ctb", ok: true }),
+      expect.objectContaining({ operator: "nlb", ok: true }),
+      expect.objectContaining({ operator: "gmb", ok: true }),
     ]);
-    expect(Object.keys(summary.manifest)).toEqual(["kmb"]);
   });
+
+  it("uses per-operator request concurrency defaults of 4 for kmb/ctb and 16 for nlb/gmb", async () => {
+    const outDir = await tempOutDir();
+    const seen: Partial<Record<Operator, number>> = {};
+    const recordingAdapter = (operator: Operator): StopSourceAdapter => ({
+      operator,
+      async fetchStops(ctx) {
+        seen[operator] = ctx.concurrency;
+        return [rawStop(operator, "1")];
+      },
+    });
+    const operators: Operator[] = ["kmb", "ctb", "nlb", "gmb"];
+    const adapters = Object.fromEntries(
+      operators.map((op) => [op, recordingAdapter(op)]),
+    ) as Record<Operator, StopSourceAdapter>;
+
+    await crawlAndPublish({ outDir, adapters });
+
+    expect(seen).toEqual({ kmb: 4, ctb: 4, nlb: 16, gmb: 16 });
+  });
+
+
 });

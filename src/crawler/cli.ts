@@ -4,55 +4,22 @@
 // exported for tests.
 
 import { pathToFileURL } from "node:url";
-import type { Operator } from "../shared/types";
 import { crawlAndPublish } from "./crawler";
-
-const ALL_OPERATORS: Operator[] = ["kmb", "ctb", "nlb", "gmb"];
 
 export interface ParsedArgs {
   outDir: string;
-  operators: Operator[];
-  concurrency: number;
-  operatorConcurrency: number;
   help: boolean;
 }
 
 const USAGE = `Usage: npm run crawl -- [options]
 
 Options:
-  --out <dir>                  Output directory (default: public/stops)
-  --operators <list>           Comma-separated operators: kmb, ctb, nlb, gmb
-  --concurrency <n>            Requests per operator adapter (default: 4)
-  --operator-concurrency <n>   Operators crawled in parallel (default: 4)
-  --help                       Show this help`;
-
-function parsePositiveInt(flag: string, value: string): number {
-  if (!/^\d+$/.test(value)) {
-    throw new Error(`${flag} must be a positive integer: ${value}`);
-  }
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < 1) {
-    throw new Error(`${flag} must be a positive integer: ${value}`);
-  }
-  return parsed;
-}
-
-function parseOperators(value: string): Operator[] {
-  return value.split(",").map((raw) => {
-    const name = raw.trim();
-    if (!ALL_OPERATORS.includes(name as Operator)) {
-      throw new Error(`Unknown operator: ${name}`);
-    }
-    return name as Operator;
-  });
-}
+  --out <dir>   Output directory (default: public/stops)
+  --help        Show this help`;
 
 export function parseArgs(argv: string[]): ParsedArgs {
   const args: ParsedArgs = {
     outDir: "public/stops",
-    operators: [...ALL_OPERATORS],
-    concurrency: 4,
-    operatorConcurrency: 4,
     help: false,
   };
 
@@ -90,15 +57,6 @@ export function parseArgs(argv: string[]): ParsedArgs {
       case "--out":
         args.outDir = takeValue();
         break;
-      case "--operators":
-        args.operators = parseOperators(takeValue());
-        break;
-      case "--concurrency":
-        args.concurrency = parsePositiveInt(flag, takeValue());
-        break;
-      case "--operator-concurrency":
-        args.operatorConcurrency = parsePositiveInt(flag, takeValue());
-        break;
       default:
         throw new Error(`Unknown flag: ${flag}`);
     }
@@ -115,12 +73,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const summary = await crawlAndPublish({
-    outDir: args.outDir,
-    operators: args.operators,
-    concurrency: args.concurrency,
-    operatorConcurrency: args.operatorConcurrency,
-  });
+  const summary = await crawlAndPublish({ outDir: args.outDir });
 
   for (const outcome of summary.outcomes) {
     if (outcome.ok) {

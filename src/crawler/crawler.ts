@@ -1,12 +1,12 @@
-// Crawler orchestrator: runs the requested operator adapters in parallel
-// (bounded by operatorConcurrency, each adapter bounded by per-request
-// concurrency), normalizes results, and publishes changed snapshots via
-// writeSnapshot. Each worker catches its own errors so one failing operator
-// never rejects the batch; failed operators keep their previous manifest
-// entry. Every crawl fetches all stop data fresh (no persistent cache).
+// Crawler orchestrator: runs all operator adapters in parallel (each
+// bounded by its per-operator request concurrency), normalizes results,
+// and publishes changed snapshots via writeSnapshot. Each worker catches
+// its own errors so one failing operator never rejects the batch; failed
+// operators keep their previous manifest entry. Every crawl fetches all
+// stop data fresh (no persistent cache).
 
 import type { HttpClient } from "./http";
-import { createHttpClient, mapWithConcurrency } from "./http";
+import { createHttpClient } from "./http";
 import { normalizeStops } from "./normalize";
 import { buildStopFile, readManifest, writeSnapshot } from "./snapshot";
 import { kmbAdapter } from "./adapters/kmb";
@@ -18,9 +18,6 @@ import type { Operator, Stop, StopsManifest } from "../shared/types";
 
 export interface CrawlOptions {
   outDir: string;
-  operators?: Operator[];
-  concurrency?: number;
-  operatorConcurrency?: number;
   adapters?: Partial<Record<Operator, StopSourceAdapter>>;
   createHttpClient?: () => HttpClient;
   now?: () => Date;
@@ -35,9 +32,13 @@ export interface CrawlSummary {
   outcomes: OperatorOutcome[];
 }
 
-const DEFAULT_OPERATORS: Operator[] = ["kmb", "ctb", "nlb", "gmb"];
-const DEFAULT_CONCURRENCY = 4;
-const DEFAULT_OPERATOR_CONCURRENCY = 4;
+const OPERATORS: Operator[] = ["kmb", "ctb", "nlb", "gmb"];
+const REQUEST_CONCURRENCY: Record<Operator, number> = {
+  kmb: 4,
+  ctb: 4,
+  nlb: 16,
+  gmb: 16,
+};
 const MAX_STOP_COUNT_DROP = 10;
 
 const DEFAULT_ADAPTERS: Record<Operator, StopSourceAdapter> = {
@@ -53,9 +54,6 @@ interface WorkerResult {
 }
 
 export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSummary> {
-  const requestedOperators = [...(options.operators ?? DEFAULT_OPERATORS)];
-  const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
-  const operatorConcurrency = options.operatorConcurrency ?? DEFAULT_OPERATOR_CONCURRENCY;
   const adapters: Partial<Record<Operator, StopSourceAdapter>> = {
     ...DEFAULT_ADAPTERS,
     ...options.adapters,
@@ -64,10 +62,8 @@ export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSumma
   const http = (options.createHttpClient ?? (() => createHttpClient()))();
   const previous = await readManifest(options.outDir);
 
-  const results = await mapWithConcurrency(
-    requestedOperators,
-    operatorConcurrency,
-    async (operator): Promise<WorkerResult> => {
+  const results = await Promise.all(
+    OPERATORS.map(async (operator): Promise<WorkerResult> => {
       const adapter = adapters[operator];
       if (!adapter) {
         return {
@@ -82,7 +78,7 @@ export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSumma
       try {
         const raw = await adapter.fetchStops({
           getJson: <T>(url: string) => http.getJson<T>(url),
-          concurrency,
+          concurrency: REQUEST_CONCURRENCY[operator],
         });
         const { stops } = normalizeStops(operator, raw);
         if (stops.length === 0) {
@@ -111,7 +107,7 @@ export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSumma
           },
         };
       }
-    },
+    }),
   );
 
   const updates: Partial<Record<Operator, Stop[]>> = {};
