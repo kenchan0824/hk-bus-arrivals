@@ -101,6 +101,40 @@ describe("crawlAndPublish", () => {
     }
   });
 
+  it("crawls only the selected operators when operators is provided", async () => {
+    const outDir = await tempOutDir();
+    const calls: Operator[] = [];
+    const adapter = (operator: Operator): StopSourceAdapter => ({
+      operator,
+      async fetchStops() {
+        calls.push(operator);
+        return [rawStop(operator, "1")];
+      },
+    });
+
+    const summary = await crawlAndPublish({
+      outDir,
+      operators: ["kmb", "nlb"],
+      adapters: {
+        kmb: adapter("kmb"),
+        ctb: adapter("ctb"),
+        nlb: adapter("nlb"),
+        gmb: adapter("gmb"),
+      },
+    });
+
+    expect(calls.sort()).toEqual(["kmb", "nlb"]);
+    expect(summary.outcomes.map((outcome) => outcome.operator)).toEqual(["nlb", "kmb"]);
+    expect(summary.manifest.kmb).toBeDefined();
+    expect(summary.manifest.nlb).toBeDefined();
+    expect(summary.manifest.ctb).toBeUndefined();
+    expect(summary.manifest.gmb).toBeUndefined();
+    expect(await exists(join(outDir, "kmb.json"))).toBe(true);
+    expect(await exists(join(outDir, "nlb.json"))).toBe(true);
+    expect(await exists(join(outDir, "ctb.json"))).toBe(false);
+    expect(await exists(join(outDir, "gmb.json"))).toBe(false);
+  });
+
   it("publishes each operator's snapshot and manifest as soon as its stops are fetched", async () => {
     const outDir = await tempOutDir();
     let releaseCtb!: () => void;
@@ -203,7 +237,7 @@ describe("crawlAndPublish", () => {
     expect(lines).toContain("kmb started (1 threads)...");
     expect(lines).toContain("ctb started (8 threads)...");
     expect(lines).toContain("nlb started (4 threads)...");
-    expect(lines).toContain("gmb started (2 threads)...");
+    expect(lines).toContain("gmb started (8 threads)...");
     expect(lines.some((line) => /^kmb ok: 2 stops, updated in \d+\.\d+s$/.test(line))).toBe(true);
     expect(lines.some((line) => /^ctb failed: ctb exploded \(0 stops in \d+\.\d+s\)$/.test(line))).toBe(
       true,
@@ -423,7 +457,7 @@ describe("crawlAndPublish", () => {
 
     await crawlAndPublish({ outDir, adapters });
 
-    expect(seen).toEqual({ kmb: 1, ctb: 8, nlb: 4, gmb: 2 });
+    expect(seen).toEqual({ kmb: 1, ctb: 8, nlb: 4, gmb: 8 });
   });
 
 

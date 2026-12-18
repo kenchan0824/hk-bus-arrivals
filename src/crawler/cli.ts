@@ -4,21 +4,43 @@
 // exported for tests.
 
 import { pathToFileURL } from "node:url";
-import { crawlAndPublish } from "./crawler";
+import { crawlAndPublish, OPERATORS } from "./crawler";
+import type { Operator } from "../shared/types";
 
 export interface ParsedArgs {
   outDir: string;
+  operators?: Operator[];
   help: boolean;
 }
 
 const USAGE = `Usage: npm run crawl -- [options]
 
 Options:
-  --out <dir>   Output directory (default: public/stops)
-  --help        Show this help`;
+  --out <dir>        Output directory (default: public/stops)
+  --ops <list> Comma-separated operators to crawl (${OPERATORS.join(", ")}; default: all)
+  --help             Show this help`;
+
+function parseOperators(value: string): Operator[] {
+  if (value.trim() === "") {
+    throw new Error("No operators specified");
+  }
+  const selected: Operator[] = [];
+  for (const raw of value.split(",")) {
+    const name = raw.trim();
+    if (!OPERATORS.includes(name as Operator)) {
+      throw new Error(`Unknown operator: ${name}`);
+    }
+    const operator = name as Operator;
+    if (!selected.includes(operator)) {
+      selected.push(operator);
+    }
+  }
+  return selected;
+}
 
 export function parseArgs(argv: string[]): ParsedArgs {
   let outDir = "public/stops";
+  let operators: Operator[] | undefined;
   let help = false;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -32,12 +54,19 @@ export function parseArgs(argv: string[]): ParsedArgs {
       }
       outDir = value;
       i += 1;
+    } else if (arg === "--ops") {
+      const value = argv[i + 1];
+      if (value === undefined) {
+        throw new Error("Missing value for --ops");
+      }
+      operators = parseOperators(value);
+      i += 1;
     } else {
       throw new Error(`Unknown flag: ${arg}`);
     }
   }
 
-  return { outDir, help };
+  return operators === undefined ? { outDir, help } : { outDir, operators, help };
 }
 
 async function main(): Promise<void> {
@@ -55,7 +84,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const summary = await crawlAndPublish({ outDir: args.outDir });
+  const summary = await crawlAndPublish({ outDir: args.outDir, operators: args.operators });
   process.exitCode = summary.outcomes.some((outcome) => !outcome.ok) ? 1 : 0;
 }
 

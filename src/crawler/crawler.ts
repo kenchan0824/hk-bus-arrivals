@@ -1,5 +1,5 @@
-// Crawls every operator in parallel, each bounded by its own request
-// concurrency. Normalized stops are validated (non-empty, count-drop limit)
+// Crawls the selected operators (default: all) in parallel, each bounded by
+// its own request concurrency. Normalized stops are validated (non-empty, count-drop limit)
 // and published immediately when their content hash differs from the previous
 // manifest. Publish writes are synchronous inside snapshot, so concurrent
 // completions cannot race on the manifest. Per-operator failures are isolated
@@ -18,6 +18,7 @@ import type { Operator, StopsManifest } from "../shared/types";
 
 export interface CrawlOptions {
   outDir: string;
+  operators?: Operator[];
   adapters?: Partial<Record<Operator, StopSourceAdapter>>;
   createHttpClient?: () => HttpClient;
 }
@@ -39,7 +40,7 @@ interface CrawlContext {
   manifest: StopsManifest;
 }
 
-const OPERATORS: Operator[] = ["gmb", "ctb", "nlb", "kmb"];
+export const OPERATORS: Operator[] = ["gmb", "ctb", "nlb", "kmb"];
 const REQUEST_CONCURRENCY: Record<Operator, number> = {
   gmb: 8,
   ctb: 8,
@@ -65,8 +66,12 @@ export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSumma
     manifest: previous ?? {},
   };
 
+  const selected = new Set(options.operators ?? OPERATORS);
   const pending: Promise<OperatorOutcome>[] = [];
   for (const operator of OPERATORS) {
+    if (!selected.has(operator)) {
+      continue;
+    }
     pending.push(crawlOperator(context, operator));
   }
   const outcomes = await Promise.all(pending);
