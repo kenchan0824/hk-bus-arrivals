@@ -50,16 +50,16 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
             headers,
             signal: AbortSignal.timeout(timeoutMs),
           });
+          if (response.ok) {
+            return (await response.json()) as T;
+          }
         } catch (error) {
           if (attempt < maxRetries) {
             await sleep(retryDelay(attempt));
             continue;
           }
-          throw error;
-        }
-
-        if (response.ok) {
-          return (await response.json()) as T;
+          const message = error instanceof Error ? error.message : String(error);
+          throw new Error(`${message} for ${url}`, { cause: error });
         }
 
         if (isRetryableStatus(response.status) && attempt < maxRetries) {

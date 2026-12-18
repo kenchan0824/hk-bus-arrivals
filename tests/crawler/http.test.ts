@@ -62,6 +62,47 @@ describe("createHttpClient", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
+  it("retries when reading the response body fails", async () => {
+    const timeoutError = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => {
+          throw timeoutError;
+        },
+      })
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: 1 }), { status: 200 }));
+    const sleep = vi.fn(async () => {});
+    const client = createHttpClient({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      sleep,
+    });
+
+    await expect(client.getJson("https://example.test/body-timeout")).resolves.toEqual({ ok: 1 });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalledWith(250);
+  });
+
+  it("includes the URL when a body-read timeout is exhausted", async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      json: async () => {
+        throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      },
+    }));
+    const client = createHttpClient({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      maxRetries: 0,
+      sleep: async () => {},
+    });
+
+    await expect(client.getJson("https://example.test/slow")).rejects.toThrow(
+      "The operation was aborted due to timeout for https://example.test/slow",
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it("retries network errors and rejects after exhaustion", async () => {
     const fetchImpl = vi.fn(async () => {
       throw new TypeError("network down");

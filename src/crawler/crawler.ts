@@ -41,7 +41,7 @@ interface CrawlContext {
 
 const OPERATORS: Operator[] = ["gmb", "ctb", "nlb", "kmb"];
 const REQUEST_CONCURRENCY: Record<Operator, number> = {
-  gmb: 8,
+  gmb: 4,
   ctb: 8,
   nlb: 4,
   kmb: 1,
