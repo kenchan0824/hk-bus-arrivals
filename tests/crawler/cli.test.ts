@@ -15,10 +15,6 @@ describe("parseArgs", () => {
       outDir: "dist/stops",
       help: false,
     });
-    expect(parseArgs(["--out=dist/stops"])).toEqual({
-      outDir: "dist/stops",
-      help: false,
-    });
   });
 
   it("rejects removed crawl-selection and concurrency flags", () => {
@@ -28,8 +24,9 @@ describe("parseArgs", () => {
     expect(() => parseArgs(["--operator-concurrency", "2"])).toThrow(/Unknown flag/);
   });
 
-  it("rejects unknown flags and missing values", () => {
+  it("rejects unknown flags, inline values, and missing values", () => {
     expect(() => parseArgs(["--nope"])).toThrow();
+    expect(() => parseArgs(["--out=dist/stops"])).toThrow();
     expect(() => parseArgs(["--out"])).toThrow();
     expect(() => parseArgs(["unexpected"])).toThrow();
   });

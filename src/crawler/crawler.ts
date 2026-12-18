@@ -39,12 +39,12 @@ interface CrawlContext {
   manifest: StopsManifest;
 }
 
-const OPERATORS: Operator[] = ["kmb", "ctb", "nlb", "gmb"];
+const OPERATORS: Operator[] = ["gmb", "ctb", "nlb", "kmb"];
 const REQUEST_CONCURRENCY: Record<Operator, number> = {
-  kmb: 4,
-  ctb: 4,
-  nlb: 16,
   gmb: 16,
+  ctb: 16,
+  nlb: 4,
+  kmb: 1,
 };
 const MAX_STOP_COUNT_DROP = 10;
 
@@ -77,17 +77,22 @@ async function crawlOperator(
   context: CrawlContext,
   operator: Operator,
 ): Promise<OperatorOutcome> {
-  const adapter = context.adapters[operator];
-  if (!adapter) {
-    return { operator, ok: false, error: `No adapter registered for operator ${operator}` };
-  }
+  const startedAt = Date.now();
+  console.log(`${operator} started (${REQUEST_CONCURRENCY[operator]} threads)...`);
+  let count = 0;
+  let updated = false;
 
   try {
+    const adapter = context.adapters[operator];
+    if (!adapter) {
+      throw new Error(`No adapter registered for operator ${operator}`);
+    }
     const raw = await adapter.fetchStops({
       getJson: context.http.getJson,
       concurrency: REQUEST_CONCURRENCY[operator],
     });
     const { stops } = normalizeStops(operator, raw);
+    count = stops.length;
     if (stops.length === 0) {
       throw new Error("No stops returned");
     }
@@ -98,13 +103,23 @@ async function crawlOperator(
     const built = buildStopFile(operator, stops);
     if (previousEntry?.sha256 !== built.sha256) {
       context.manifest = await writeSnapshot(context.outDir, operator, built);
+      updated = true;
     }
-    return { operator, ok: true, count: stops.length, sha256: built.sha256 };
+    console.log(
+      `${operator} ok: ${count} stops, ${updated ? "updated" : "unchanged"} in ${elapsedSeconds(startedAt)}s`,
+    );
+    return { operator, ok: true, count, sha256: built.sha256 };
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.log(`${operator} failed: ${message} (${count} stops in ${elapsedSeconds(startedAt)}s)`);
     return {
       operator,
       ok: false,
-      error: error instanceof Error ? error.message : String(error),
+      error: message,
     };
   }
+}
+
+function elapsedSeconds(startedAt: number): string {
+  return ((Date.now() - startedAt) / 1000).toFixed(1);
 }
