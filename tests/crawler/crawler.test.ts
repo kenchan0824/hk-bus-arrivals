@@ -201,9 +201,9 @@ describe("crawlAndPublish", () => {
 
     const lines = log.mock.calls.map((call) => String(call[0]));
     expect(lines).toContain("kmb started (1 threads)...");
-    expect(lines).toContain("ctb started (16 threads)...");
+    expect(lines).toContain("ctb started (8 threads)...");
     expect(lines).toContain("nlb started (4 threads)...");
-    expect(lines).toContain("gmb started (16 threads)...");
+    expect(lines).toContain("gmb started (8 threads)...");
     expect(lines.some((line) => /^kmb ok: 2 stops, updated in \d+\.\d+s$/.test(line))).toBe(true);
     expect(lines.some((line) => /^ctb failed: ctb exploded \(0 stops in \d+\.\d+s\)$/.test(line))).toBe(
       true,
@@ -423,7 +423,7 @@ describe("crawlAndPublish", () => {
 
     await crawlAndPublish({ outDir, adapters });
 
-    expect(seen).toEqual({ kmb: 1, ctb: 16, nlb: 4, gmb: 16 });
+    expect(seen).toEqual({ kmb: 1, ctb: 8, nlb: 4, gmb: 8 });
   });
 
 
