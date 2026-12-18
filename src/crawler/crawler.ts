@@ -1,15 +1,12 @@
-// Crawler orchestrator: runs all operator adapters in parallel (each
-// bounded by its per-operator request concurrency), normalizes results,
-// validates stop counts, and publishes each changed operator's snapshot and
-// manifest as soon as that operator's stops are fetched (writes are
-// serialized to avoid manifest races). Operators whose content hash matches
-// the previous manifest are left untouched. Each worker catches its own
-// errors so one failing operator never rejects the batch; failed operators
-// keep their previous manifest entry. Every crawl fetches all stop data
-// fresh (no persistent cache).
+// Crawls every operator in parallel, each bounded by its own request
+// concurrency. Normalized stops are validated (non-empty, count-drop limit)
+// and published immediately when their content hash differs from the previous
+// manifest. Publish writes are synchronous inside snapshot, so concurrent
+// completions cannot race on the manifest. Per-operator failures are isolated
+// and leave the previous manifest entry intact. Nothing is cached between
+// crawls.
 
-import type { HttpClient } from "./http";
-import { createHttpClient } from "./http";
+import { createHttpClient, type HttpClient } from "./http";
 import { normalizeStops } from "./normalize";
 import { buildStopFile, readManifest, writeSnapshot } from "./snapshot";
 import { kmbAdapter } from "./adapters/kmb";
@@ -17,13 +14,12 @@ import { ctbAdapter } from "./adapters/ctb";
 import { nlbAdapter } from "./adapters/nlb";
 import { gmbAdapter } from "./adapters/gmb";
 import type { StopSourceAdapter } from "./adapters/types";
-import type { Operator, Stop, StopsManifest } from "../shared/types";
+import type { Operator, StopsManifest } from "../shared/types";
 
 export interface CrawlOptions {
   outDir: string;
   adapters?: Partial<Record<Operator, StopSourceAdapter>>;
   createHttpClient?: () => HttpClient;
-  now?: () => Date;
 }
 
 export type OperatorOutcome =
@@ -33,6 +29,14 @@ export type OperatorOutcome =
 export interface CrawlSummary {
   manifest: StopsManifest;
   outcomes: OperatorOutcome[];
+}
+
+interface CrawlContext {
+  outDir: string;
+  adapters: Partial<Record<Operator, StopSourceAdapter>>;
+  http: HttpClient;
+  previous: StopsManifest | null;
+  manifest: StopsManifest;
 }
 
 const OPERATORS: Operator[] = ["kmb", "ctb", "nlb", "gmb"];
@@ -52,70 +56,55 @@ const DEFAULT_ADAPTERS: Record<Operator, StopSourceAdapter> = {
 };
 
 export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSummary> {
-  const adapters: Partial<Record<Operator, StopSourceAdapter>> = {
-    ...DEFAULT_ADAPTERS,
-    ...options.adapters,
-  };
-
-  const http = (options.createHttpClient ?? (() => createHttpClient()))();
   const previous = await readManifest(options.outDir);
-  let manifest: StopsManifest = previous ?? {};
-  let publishTail: Promise<void> = Promise.resolve();
-
-  const publish = (operator: Operator, stops: Stop[]): Promise<void> => {
-    const task = publishTail.then(async () => {
-      manifest = await writeSnapshot(options.outDir, { [operator]: stops }, options.now?.());
-    });
-    publishTail = task.then(
-      () => undefined,
-      () => undefined,
-    );
-    return task;
+  const context: CrawlContext = {
+    outDir: options.outDir,
+    adapters: { ...DEFAULT_ADAPTERS, ...options.adapters },
+    http: (options.createHttpClient ?? createHttpClient)(),
+    previous,
+    manifest: previous ?? {},
   };
 
-  const outcomes = await Promise.all(
-    OPERATORS.map(async (operator): Promise<OperatorOutcome> => {
-      const adapter = adapters[operator];
-      if (!adapter) {
-        return {
-          operator,
-          ok: false,
-          error: `No adapter registered for operator ${operator}`,
-        };
-      }
+  const pending: Promise<OperatorOutcome>[] = [];
+  for (const operator of OPERATORS) {
+    pending.push(crawlOperator(context, operator));
+  }
+  const outcomes = await Promise.all(pending);
+  return { manifest: context.manifest, outcomes };
+}
 
-      try {
-        const raw = await adapter.fetchStops({
-          getJson: <T>(url: string) => http.getJson<T>(url),
-          concurrency: REQUEST_CONCURRENCY[operator],
-        });
-        const { stops } = normalizeStops(operator, raw);
-        if (stops.length === 0) {
-          throw new Error("No stops returned");
-        }
-        const previousCount = previous?.[operator]?.count;
-        if (previousCount !== undefined && previousCount - stops.length > MAX_STOP_COUNT_DROP) {
-          throw new Error(`Stop count dropped from ${previousCount} to ${stops.length}`);
-        }
-        const built = buildStopFile(operator, stops);
-        if (previous?.[operator]?.sha256 !== built.sha256) {
-          await publish(operator, stops);
-        }
-        return {
-          operator,
-          ok: true,
-          count: stops.length,
-          sha256: built.sha256,
-        };
-      } catch (error) {
-        return {
-          operator,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    }),
-  );
+async function crawlOperator(
+  context: CrawlContext,
+  operator: Operator,
+): Promise<OperatorOutcome> {
+  const adapter = context.adapters[operator];
+  if (!adapter) {
+    return { operator, ok: false, error: `No adapter registered for operator ${operator}` };
+  }
 
-  return { manifest, outcomes };
+  try {
+    const raw = await adapter.fetchStops({
+      getJson: context.http.getJson,
+      concurrency: REQUEST_CONCURRENCY[operator],
+    });
+    const { stops } = normalizeStops(operator, raw);
+    if (stops.length === 0) {
+      throw new Error("No stops returned");
+    }
+    const previousEntry = context.previous?.[operator];
+    if (previousEntry && previousEntry.count - stops.length > MAX_STOP_COUNT_DROP) {
+      throw new Error(`Stop count dropped from ${previousEntry.count} to ${stops.length}`);
+    }
+    const built = buildStopFile(operator, stops);
+    if (previousEntry?.sha256 !== built.sha256) {
+      context.manifest = await writeSnapshot(context.outDir, operator, built);
+    }
+    return { operator, ok: true, count: stops.length, sha256: built.sha256 };
+  } catch (error) {
+    return {
+      operator,
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
 }

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { crawlAndPublish } from "../../src/crawler/crawler";
-import { readManifest, writeSnapshot } from "../../src/crawler/snapshot";
+import { buildStopFile, readManifest, writeSnapshot } from "../../src/crawler/snapshot";
 import type { RawStop, StopSourceAdapter } from "../../src/crawler/adapters/types";
 import type { Operator, Stop } from "../../src/shared/types";
 
@@ -54,6 +54,7 @@ async function exists(path: string): Promise<boolean> {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -141,6 +142,8 @@ describe("crawlAndPublish", () => {
   });
 
   it("skips publishing an operator when its content hash matches the previous manifest", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-17T00:00:00Z"));
     const outDir = await tempOutDir();
     const adapter = (operator: Operator): StopSourceAdapter => ({
       operator,
@@ -154,16 +157,9 @@ describe("crawlAndPublish", () => {
       nlb: adapter("nlb"),
       gmb: adapter("gmb"),
     };
-    const first = await crawlAndPublish({
-      outDir,
-      adapters,
-      now: () => new Date("2026-12-17T00:00:00Z"),
-    });
-    const second = await crawlAndPublish({
-      outDir,
-      adapters,
-      now: () => new Date("2026-12-18T00:00:00Z"),
-    });
+    const first = await crawlAndPublish({ outDir, adapters });
+    vi.setSystemTime(new Date("2026-12-18T00:00:00Z"));
+    const second = await crawlAndPublish({ outDir, adapters });
 
     expect(second.outcomes.every((outcome) => outcome.ok)).toBe(true);
     expect(second.manifest).toEqual(first.manifest);
@@ -204,15 +200,15 @@ describe("crawlAndPublish", () => {
   });
 
   it("keeps a failed operator's previous entry while publishing successful siblings", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T00:00:00Z"));
     const outDir = await tempOutDir();
+    await writeSnapshot(outDir, "kmb", buildStopFile("kmb", [makeStop("kmb", "old")]));
+    await writeSnapshot(outDir, "ctb", buildStopFile("ctb", [makeStop("ctb", "old")]));
     const seed = await writeSnapshot(
       outDir,
-      {
-        kmb: [makeStop("kmb", "old")],
-        ctb: [makeStop("ctb", "old")],
-        nlb: [makeStop("nlb", "old")],
-      },
-      new Date("2026-12-16T00:00:00Z"),
+      "nlb",
+      buildStopFile("nlb", [makeStop("nlb", "old")]),
     );
     const kmbAdapter: StopSourceAdapter = {
       operator: "kmb",
@@ -233,6 +229,7 @@ describe("crawlAndPublish", () => {
       },
     });
 
+    vi.setSystemTime(new Date("2026-12-17T00:00:00Z"));
     const summary = await crawlAndPublish({
       outDir,
       adapters: {
@@ -241,7 +238,6 @@ describe("crawlAndPublish", () => {
         nlb: okAdapter("nlb"),
         gmb: okAdapter("gmb"),
       },
-      now: () => new Date("2026-12-17T00:00:00Z"),
     });
 
     expect(summary.outcomes).toEqual([
@@ -260,8 +256,8 @@ describe("crawlAndPublish", () => {
     const outDir = await tempOutDir();
     const seed = await writeSnapshot(
       outDir,
-      { gmb: [makeStop("gmb", "old")] },
-      new Date("2026-12-16T00:00:00Z"),
+      "gmb",
+      buildStopFile("gmb", [makeStop("gmb", "old")]),
     );
     const emptyAdapter: StopSourceAdapter = {
       operator: "gmb",
@@ -298,7 +294,7 @@ describe("crawlAndPublish", () => {
   it("fails an operator when its stop count drops by more than 10 from the manifest", async () => {
     const outDir = await tempOutDir();
     const oldStops = Array.from({ length: 12 }, (_, i) => makeStop("kmb", `old-${i}`));
-    const seed = await writeSnapshot(outDir, { kmb: oldStops }, new Date("2026-12-16T00:00:00Z"));
+    const seed = await writeSnapshot(outDir, "kmb", buildStopFile("kmb", oldStops));
     const adapter: StopSourceAdapter = {
       operator: "kmb",
       async fetchStops() {
@@ -334,7 +330,7 @@ describe("crawlAndPublish", () => {
   it("allows a stop count drop of 10 from the manifest", async () => {
     const outDir = await tempOutDir();
     const oldStops = Array.from({ length: 12 }, (_, i) => makeStop("kmb", `old-${i}`));
-    await writeSnapshot(outDir, { kmb: oldStops }, new Date("2026-12-16T00:00:00Z"));
+    await writeSnapshot(outDir, "kmb", buildStopFile("kmb", oldStops));
     const adapter: StopSourceAdapter = {
       operator: "kmb",
       async fetchStops() {
