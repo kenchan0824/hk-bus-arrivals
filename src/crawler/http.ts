@@ -1,13 +1,14 @@
 // HTTP client for operator API requests, with retries on transient failures
-// (network errors, timeouts, 429, 5xx) and a browser-like User-Agent (KMB
-// returns 403 without one). Also exports mapWithConcurrency, the bounded
-// parallelism helper used both for requests within an adapter and for
-// running operator adapters in parallel.
+// (network errors, timeouts, 403 rate limits, 429, 5xx), optional request
+// pacing, and a browser-like User-Agent (KMB returns 403 without one). Also
+// exports mapWithConcurrency, the bounded parallelism helper used both for
+// requests within an adapter and for running operator adapters in parallel.
 
 export interface HttpClientOptions {
   fetchImpl?: typeof fetch;
   maxRetries?: number;
   timeoutMs?: number;
+  minIntervalMs?: number;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -18,23 +19,47 @@ export interface HttpClient {
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_RETRIES = 3;
 const BASE_DELAY_MS = 250;
-const MAX_DELAY_MS = 4_000;
+const FORBIDDEN_BASE_DELAY_MS = 5_000;
+const MAX_DELAY_MS = 30_000;
+const MAX_RETRY_AFTER_MS = 60_000;
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-function retryDelay(attempt: number): number {
-  return Math.min(BASE_DELAY_MS * 2 ** attempt, MAX_DELAY_MS);
+function retryAfterMs(value: string | null): number | null {
+  if (!value) {
+    return null;
+  }
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) {
+    return Math.min(Math.max(0, seconds * 1000), MAX_RETRY_AFTER_MS);
+  }
+  const date = Date.parse(value);
+  if (!Number.isNaN(date)) {
+    return Math.min(Math.max(0, date - Date.now()), MAX_RETRY_AFTER_MS);
+  }
+  return null;
+}
+
+function retryDelay(attempt: number, status?: number, retryAfter?: string | null): number {
+  const fromHeader = retryAfterMs(retryAfter ?? null);
+  if (fromHeader !== null) {
+    return fromHeader;
+  }
+  const base = status === 403 ? FORBIDDEN_BASE_DELAY_MS : BASE_DELAY_MS;
+  return Math.min(base * 2 ** attempt, MAX_DELAY_MS);
 }
 
 function isRetryableStatus(status: number): boolean {
-  return status === 429 || (status >= 500 && status <= 599);
+  return status === 403 || status === 429 || (status >= 500 && status <= 599);
 }
 
 export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
   const fetchImpl = options.fetchImpl ?? fetch;
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const minIntervalMs = options.minIntervalMs ?? 0;
   const sleep = options.sleep ?? defaultSleep;
+  let nextRequestAt = 0;
 
   return {
     async getJson<T>(url: string): Promise<T> {
@@ -44,6 +69,15 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
       };
 
       for (let attempt = 0; ; attempt += 1) {
+        if (minIntervalMs > 0) {
+          const now = Date.now();
+          const wait = Math.max(0, nextRequestAt - now);
+          nextRequestAt = Math.max(now, nextRequestAt) + minIntervalMs;
+          if (wait > 0) {
+            await sleep(wait);
+          }
+        }
+
         let response: Response;
         try {
           response = await fetchImpl(url, {
@@ -63,11 +97,13 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClient {
         }
 
         if (isRetryableStatus(response.status) && attempt < maxRetries) {
-          await sleep(retryDelay(attempt));
+          await sleep(retryDelay(attempt, response.status, response.headers.get("retry-after")));
           continue;
         }
 
-        throw new Error(`HTTP ${response.status} for ${url}`);
+        const body = await response.text().catch(() => "");
+        const detail = body.replace(/\s+/g, " ").trim().slice(0, 200);
+        throw new Error(`HTTP ${response.status} for ${url}${detail ? `: ${detail}` : ""}`);
       }
     },
   };

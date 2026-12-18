@@ -1,8 +1,12 @@
 // Tests for the HTTP client (headers, retry/backoff rules) and the
 // mapWithConcurrency bounded-parallelism helper.
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHttpClient, mapWithConcurrency } from "../../src/crawler/http";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("createHttpClient", () => {
   it("returns parsed JSON and sends JSON Accept and browser User-Agent headers", async () => {
@@ -34,6 +38,57 @@ describe("createHttpClient", () => {
     await expect(client.getJson("https://example.test/retry")).resolves.toEqual({ ok: 1 });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(sleep).toHaveBeenCalledWith(250);
+  });
+
+  it("retries HTTP 403 and honors Retry-After", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("blocked", { status: 403, headers: { "Retry-After": "2" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: 1 }), { status: 200 }));
+    const sleep = vi.fn(async (_ms: number) => {});
+    const client = createHttpClient({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      sleep,
+    });
+
+    await expect(client.getJson("https://example.test/forbidden")).resolves.toEqual({ ok: 1 });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalledWith(2000);
+  });
+
+  it("retries HTTP 403 with longer backoff and reports the response body", async () => {
+    const fetchImpl = vi.fn(async () => new Response("blocked by waf", { status: 403 }));
+    const sleep = vi.fn(async (_ms: number) => {});
+    const client = createHttpClient({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      maxRetries: 1,
+      sleep,
+    });
+
+    await expect(client.getJson("https://example.test/forbidden")).rejects.toThrow(
+      "HTTP 403 for https://example.test/forbidden: blocked by waf",
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalledWith(5000);
+  });
+
+  it("paces request starts when minIntervalMs is set", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1000);
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const sleep = vi.fn(async (_ms: number) => {});
+    const client = createHttpClient({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      minIntervalMs: 100,
+      sleep,
+    });
+
+    await Promise.all([
+      client.getJson("https://example.test/1"),
+      client.getJson("https://example.test/2"),
+      client.getJson("https://example.test/3"),
+    ]);
+
+    expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([100, 200]);
   });
 
   it("does not retry HTTP 404", async () => {
