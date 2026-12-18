@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { crawlAndPublish } from "../../src/crawler/crawler";
-import { writeSnapshot } from "../../src/crawler/snapshot";
+import { readManifest, writeSnapshot } from "../../src/crawler/snapshot";
 import type { RawStop, StopSourceAdapter } from "../../src/crawler/adapters/types";
 import type { Operator, Stop } from "../../src/shared/types";
 
@@ -94,6 +94,80 @@ describe("crawlAndPublish", () => {
       });
       expect(await exists(join(outDir, `${operator}.json`))).toBe(true);
     }
+  });
+
+  it("publishes each operator's snapshot and manifest as soon as its stops are fetched", async () => {
+    const outDir = await tempOutDir();
+    let releaseCtb!: () => void;
+    const ctbGate = new Promise<void>((resolve) => {
+      releaseCtb = resolve;
+    });
+    const adapter = (operator: Operator): StopSourceAdapter => ({
+      operator,
+      async fetchStops() {
+        if (operator === "ctb") {
+          await withTimeout(ctbGate, 1000, "ctb was not released");
+        }
+        return [rawStop(operator, "1")];
+      },
+    });
+
+    const crawl = crawlAndPublish({
+      outDir,
+      adapters: {
+        kmb: adapter("kmb"),
+        ctb: adapter("ctb"),
+        nlb: adapter("nlb"),
+        gmb: adapter("gmb"),
+      },
+    });
+
+    const deadline = Date.now() + 500;
+    let kmbPublished = false;
+    while (Date.now() < deadline) {
+      const manifest = await readManifest(outDir);
+      if (manifest?.kmb?.count === 1 && (await exists(join(outDir, "kmb.json")))) {
+        kmbPublished = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    releaseCtb();
+    const summary = await crawl;
+
+    expect(kmbPublished).toBe(true);
+    expect(summary.manifest.kmb).toMatchObject({ count: 1 });
+    expect(summary.manifest.ctb).toMatchObject({ count: 1 });
+  });
+
+  it("skips publishing an operator when its content hash matches the previous manifest", async () => {
+    const outDir = await tempOutDir();
+    const adapter = (operator: Operator): StopSourceAdapter => ({
+      operator,
+      async fetchStops() {
+        return [rawStop(operator, "1")];
+      },
+    });
+    const adapters = {
+      kmb: adapter("kmb"),
+      ctb: adapter("ctb"),
+      nlb: adapter("nlb"),
+      gmb: adapter("gmb"),
+    };
+    const first = await crawlAndPublish({
+      outDir,
+      adapters,
+      now: () => new Date("2026-12-17T00:00:00Z"),
+    });
+    const second = await crawlAndPublish({
+      outDir,
+      adapters,
+      now: () => new Date("2026-12-18T00:00:00Z"),
+    });
+
+    expect(second.outcomes.every((outcome) => outcome.ok)).toBe(true);
+    expect(second.manifest).toEqual(first.manifest);
+    expect((await readManifest(outDir))).toEqual(first.manifest);
   });
 
   it("runs all operators in parallel and preserves fixed outcome order", async () => {

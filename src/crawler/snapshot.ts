@@ -1,12 +1,11 @@
 // Writes crawler output as static files for hosting: latest-only per-operator
 // stop files at `<operator>.json` plus an atomically replaced manifest.json
 // (temp file + rename, written last) mapping each operator to its count,
-// sha256, and updatedAt. Unchanged operators are left untouched; a missing
-// operator file with an unchanged hash is restored without touching the
-// manifest. Failed/omitted operators keep their previous manifest entry.
+// sha256, and updatedAt. Each provided operator is written unconditionally;
+// omitted operators keep their previous manifest entry.
 
 import { createHash } from "node:crypto";
-import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   Operator,
@@ -92,15 +91,6 @@ export async function readManifest(outDir: string): Promise<StopsManifest | null
   return validateManifest(parsed);
 }
 
-async function fileExists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function atomicWrite(path: string, bytes: string): Promise<void> {
   const tmpPath = `${path}.tmp`;
   await writeFile(tmpPath, bytes, "utf8");
@@ -115,38 +105,23 @@ export async function writeSnapshot(
   await mkdir(outDir, { recursive: true });
   const previous = await readManifest(outDir);
   const manifest: StopsManifest = { ...(previous ?? {}) };
-  let changed = false;
 
   const updateOperators = Object.keys(updates) as Operator[];
   for (const operator of updateOperators) {
     const stops = updates[operator];
-    if (!stops || stops.length === 0) {
+    if (!stops) {
       continue;
     }
 
     const built = buildStopFile(operator, stops);
-    const filePath = join(outDir, `${operator}.json`);
-    const existing = previous?.[operator];
-
-    if (existing && existing.sha256 === built.sha256) {
-      if (!(await fileExists(filePath))) {
-        await atomicWrite(filePath, built.bytes);
-      }
-      continue;
-    }
-
-    await atomicWrite(filePath, built.bytes);
+    await atomicWrite(join(outDir, `${operator}.json`), built.bytes);
     manifest[operator] = {
       count: stops.length,
       sha256: built.sha256,
       updatedAt: now.toISOString(),
     };
-    changed = true;
   }
 
-  if (previous === null || changed) {
-    await atomicWrite(join(outDir, "manifest.json"), JSON.stringify(manifest));
-  }
-
+  await atomicWrite(join(outDir, "manifest.json"), JSON.stringify(manifest));
   return manifest;
 }

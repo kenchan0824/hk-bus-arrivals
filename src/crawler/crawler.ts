@@ -1,9 +1,12 @@
 // Crawler orchestrator: runs all operator adapters in parallel (each
 // bounded by its per-operator request concurrency), normalizes results,
-// and publishes changed snapshots via writeSnapshot. Each worker catches
-// its own errors so one failing operator never rejects the batch; failed
-// operators keep their previous manifest entry. Every crawl fetches all
-// stop data fresh (no persistent cache).
+// validates stop counts, and publishes each changed operator's snapshot and
+// manifest as soon as that operator's stops are fetched (writes are
+// serialized to avoid manifest races). Operators whose content hash matches
+// the previous manifest are left untouched. Each worker catches its own
+// errors so one failing operator never rejects the batch; failed operators
+// keep their previous manifest entry. Every crawl fetches all stop data
+// fresh (no persistent cache).
 
 import type { HttpClient } from "./http";
 import { createHttpClient } from "./http";
@@ -48,11 +51,6 @@ const DEFAULT_ADAPTERS: Record<Operator, StopSourceAdapter> = {
   gmb: gmbAdapter,
 };
 
-interface WorkerResult {
-  outcome: OperatorOutcome;
-  stops?: Stop[];
-}
-
 export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSummary> {
   const adapters: Partial<Record<Operator, StopSourceAdapter>> = {
     ...DEFAULT_ADAPTERS,
@@ -61,17 +59,28 @@ export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSumma
 
   const http = (options.createHttpClient ?? (() => createHttpClient()))();
   const previous = await readManifest(options.outDir);
+  let manifest: StopsManifest = previous ?? {};
+  let publishTail: Promise<void> = Promise.resolve();
 
-  const results = await Promise.all(
-    OPERATORS.map(async (operator): Promise<WorkerResult> => {
+  const publish = (operator: Operator, stops: Stop[]): Promise<void> => {
+    const task = publishTail.then(async () => {
+      manifest = await writeSnapshot(options.outDir, { [operator]: stops }, options.now?.());
+    });
+    publishTail = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  };
+
+  const outcomes = await Promise.all(
+    OPERATORS.map(async (operator): Promise<OperatorOutcome> => {
       const adapter = adapters[operator];
       if (!adapter) {
         return {
-          outcome: {
-            operator,
-            ok: false,
-            error: `No adapter registered for operator ${operator}`,
-          },
+          operator,
+          ok: false,
+          error: `No adapter registered for operator ${operator}`,
         };
       }
 
@@ -89,37 +98,24 @@ export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSumma
           throw new Error(`Stop count dropped from ${previousCount} to ${stops.length}`);
         }
         const built = buildStopFile(operator, stops);
+        if (previous?.[operator]?.sha256 !== built.sha256) {
+          await publish(operator, stops);
+        }
         return {
-          outcome: {
-            operator,
-            ok: true,
-            count: stops.length,
-            sha256: built.sha256,
-          },
-          stops,
+          operator,
+          ok: true,
+          count: stops.length,
+          sha256: built.sha256,
         };
       } catch (error) {
         return {
-          outcome: {
-            operator,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          },
+          operator,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
         };
       }
     }),
   );
 
-  const updates: Partial<Record<Operator, Stop[]>> = {};
-  for (const result of results) {
-    if (result.outcome.ok && result.stops) {
-      updates[result.outcome.operator] = result.stops;
-    }
-  }
-
-  const manifest = await writeSnapshot(options.outDir, updates, options.now?.());
-  return {
-    manifest,
-    outcomes: results.map((result) => result.outcome),
-  };
+  return { manifest, outcomes };
 }
