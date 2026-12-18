@@ -1,64 +1,37 @@
-// Tests for CLI argument parsing: defaults, overrides, operator
-// validation, positive-integer flags, removed --cache flag, and --help.
+// Tests for CLI argument parsing: output directory default/override,
+// rejection of removed crawl-selection and concurrency flags, unknown
+// flags, and --help.
 
 import { describe, expect, it } from "vitest";
 import { parseArgs } from "../../src/crawler/cli";
 
 describe("parseArgs", () => {
   it("returns the defaults", () => {
-    expect(parseArgs([])).toEqual({
-      outDir: "public/stops",
-      operators: ["kmb", "ctb", "nlb", "gmb"],
-      concurrency: 4,
-      operatorConcurrency: 4,
-      help: false,
-    });
+    expect(parseArgs([])).toEqual({ outDir: "public/stops", help: false });
   });
 
-  it("parses overrides and preserves operator order", () => {
-    expect(
-      parseArgs([
-        "--out",
-        "dist/stops",
-        "--operators",
-        "nlb,kmb",
-        "--concurrency",
-        "6",
-        "--operator-concurrency",
-        "2",
-      ]),
-    ).toEqual({
+  it("parses --out", () => {
+    expect(parseArgs(["--out", "dist/stops"])).toEqual({
       outDir: "dist/stops",
-      operators: ["nlb", "kmb"],
-      concurrency: 6,
-      operatorConcurrency: 2,
       help: false,
     });
   });
 
-  it("rejects the removed --cache flag", () => {
+  it("rejects removed crawl-selection and concurrency flags", () => {
     expect(() => parseArgs(["--cache", "tmp/cache.json"])).toThrow(/Unknown flag/);
+    expect(() => parseArgs(["--operators", "nlb,kmb"])).toThrow(/Unknown flag/);
+    expect(() => parseArgs(["--concurrency", "6"])).toThrow(/Unknown flag/);
+    expect(() => parseArgs(["--operator-concurrency", "2"])).toThrow(/Unknown flag/);
   });
 
-  it("rejects unknown operators", () => {
-    expect(() => parseArgs(["--operators", "kmb,unknown"])).toThrow(/Unknown operator/);
-  });
-
-  it("rejects invalid concurrency values and unknown flags", () => {
-    expect(() => parseArgs(["--concurrency", "0"])).toThrow();
-    expect(() => parseArgs(["--concurrency", "abc"])).toThrow();
-    expect(() => parseArgs(["--operator-concurrency", "1.5"])).toThrow();
+  it("rejects unknown flags, inline values, and missing values", () => {
     expect(() => parseArgs(["--nope"])).toThrow();
+    expect(() => parseArgs(["--out=dist/stops"])).toThrow();
     expect(() => parseArgs(["--out"])).toThrow();
+    expect(() => parseArgs(["unexpected"])).toThrow();
   });
 
   it("sets help when --help is passed", () => {
-    expect(parseArgs(["--help"])).toMatchObject({
-      help: true,
-      outDir: "public/stops",
-      operators: ["kmb", "ctb", "nlb", "gmb"],
-      concurrency: 4,
-      operatorConcurrency: 4,
-    });
+    expect(parseArgs(["--help"])).toEqual({ outDir: "public/stops", help: true });
   });
 });

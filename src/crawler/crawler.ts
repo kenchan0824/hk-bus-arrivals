@@ -1,12 +1,12 @@
-// Crawler orchestrator: runs the requested operator adapters in parallel
-// (bounded by operatorConcurrency, each adapter bounded by per-request
-// concurrency), normalizes results, and publishes changed snapshots via
-// writeSnapshot. Each worker catches its own errors so one failing operator
-// never rejects the batch; failed operators keep their previous manifest
-// entry. Every crawl fetches all stop data fresh (no persistent cache).
+// Crawls every operator in parallel, each bounded by its own request
+// concurrency. Normalized stops are validated (non-empty, count-drop limit)
+// and published immediately when their content hash differs from the previous
+// manifest. Publish writes are synchronous inside snapshot, so concurrent
+// completions cannot race on the manifest. Per-operator failures are isolated
+// and leave the previous manifest entry intact. Nothing is cached between
+// crawls.
 
-import type { HttpClient } from "./http";
-import { createHttpClient, mapWithConcurrency } from "./http";
+import { createHttpClient, type HttpClient } from "./http";
 import { normalizeStops } from "./normalize";
 import { buildStopFile, readManifest, writeSnapshot } from "./snapshot";
 import { kmbAdapter } from "./adapters/kmb";
@@ -14,16 +14,12 @@ import { ctbAdapter } from "./adapters/ctb";
 import { nlbAdapter } from "./adapters/nlb";
 import { gmbAdapter } from "./adapters/gmb";
 import type { StopSourceAdapter } from "./adapters/types";
-import type { Operator, Stop, StopsManifest } from "../shared/types";
+import type { Operator, StopsManifest } from "../shared/types";
 
 export interface CrawlOptions {
   outDir: string;
-  operators?: Operator[];
-  concurrency?: number;
-  operatorConcurrency?: number;
   adapters?: Partial<Record<Operator, StopSourceAdapter>>;
   createHttpClient?: () => HttpClient;
-  now?: () => Date;
 }
 
 export type OperatorOutcome =
@@ -35,9 +31,21 @@ export interface CrawlSummary {
   outcomes: OperatorOutcome[];
 }
 
-const DEFAULT_OPERATORS: Operator[] = ["kmb", "ctb", "nlb", "gmb"];
-const DEFAULT_CONCURRENCY = 4;
-const DEFAULT_OPERATOR_CONCURRENCY = 4;
+interface CrawlContext {
+  outDir: string;
+  adapters: Partial<Record<Operator, StopSourceAdapter>>;
+  http: HttpClient;
+  previous: StopsManifest | null;
+  manifest: StopsManifest;
+}
+
+const OPERATORS: Operator[] = ["gmb", "ctb", "nlb", "kmb"];
+const REQUEST_CONCURRENCY: Record<Operator, number> = {
+  gmb: 16,
+  ctb: 16,
+  nlb: 4,
+  kmb: 1,
+};
 const MAX_STOP_COUNT_DROP = 10;
 
 const DEFAULT_ADAPTERS: Record<Operator, StopSourceAdapter> = {
@@ -47,83 +55,71 @@ const DEFAULT_ADAPTERS: Record<Operator, StopSourceAdapter> = {
   gmb: gmbAdapter,
 };
 
-interface WorkerResult {
-  outcome: OperatorOutcome;
-  stops?: Stop[];
+export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSummary> {
+  const previous = await readManifest(options.outDir);
+  const context: CrawlContext = {
+    outDir: options.outDir,
+    adapters: { ...DEFAULT_ADAPTERS, ...options.adapters },
+    http: (options.createHttpClient ?? createHttpClient)(),
+    previous,
+    manifest: previous ?? {},
+  };
+
+  const pending: Promise<OperatorOutcome>[] = [];
+  for (const operator of OPERATORS) {
+    pending.push(crawlOperator(context, operator));
+  }
+  const outcomes = await Promise.all(pending);
+  return { manifest: context.manifest, outcomes };
 }
 
-export async function crawlAndPublish(options: CrawlOptions): Promise<CrawlSummary> {
-  const requestedOperators = [...(options.operators ?? DEFAULT_OPERATORS)];
-  const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
-  const operatorConcurrency = options.operatorConcurrency ?? DEFAULT_OPERATOR_CONCURRENCY;
-  const adapters: Partial<Record<Operator, StopSourceAdapter>> = {
-    ...DEFAULT_ADAPTERS,
-    ...options.adapters,
-  };
+async function crawlOperator(
+  context: CrawlContext,
+  operator: Operator,
+): Promise<OperatorOutcome> {
+  const startedAt = Date.now();
+  console.log(`${operator} started (${REQUEST_CONCURRENCY[operator]} threads)...`);
+  let count = 0;
+  let updated = false;
 
-  const http = (options.createHttpClient ?? (() => createHttpClient()))();
-  const previous = await readManifest(options.outDir);
-
-  const results = await mapWithConcurrency(
-    requestedOperators,
-    operatorConcurrency,
-    async (operator): Promise<WorkerResult> => {
-      const adapter = adapters[operator];
-      if (!adapter) {
-        return {
-          outcome: {
-            operator,
-            ok: false,
-            error: `No adapter registered for operator ${operator}`,
-          },
-        };
-      }
-
-      try {
-        const raw = await adapter.fetchStops({
-          getJson: <T>(url: string) => http.getJson<T>(url),
-          concurrency,
-        });
-        const { stops } = normalizeStops(operator, raw);
-        if (stops.length === 0) {
-          throw new Error("No stops returned");
-        }
-        const previousCount = previous?.[operator]?.count;
-        if (previousCount !== undefined && previousCount - stops.length > MAX_STOP_COUNT_DROP) {
-          throw new Error(`Stop count dropped from ${previousCount} to ${stops.length}`);
-        }
-        const built = buildStopFile(operator, stops);
-        return {
-          outcome: {
-            operator,
-            ok: true,
-            count: stops.length,
-            sha256: built.sha256,
-          },
-          stops,
-        };
-      } catch (error) {
-        return {
-          outcome: {
-            operator,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          },
-        };
-      }
-    },
-  );
-
-  const updates: Partial<Record<Operator, Stop[]>> = {};
-  for (const result of results) {
-    if (result.outcome.ok && result.stops) {
-      updates[result.outcome.operator] = result.stops;
+  try {
+    const adapter = context.adapters[operator];
+    if (!adapter) {
+      throw new Error(`No adapter registered for operator ${operator}`);
     }
+    const raw = await adapter.fetchStops({
+      getJson: context.http.getJson,
+      concurrency: REQUEST_CONCURRENCY[operator],
+    });
+    const { stops } = normalizeStops(operator, raw);
+    count = stops.length;
+    if (stops.length === 0) {
+      throw new Error("No stops returned");
+    }
+    const previousEntry = context.previous?.[operator];
+    if (previousEntry && previousEntry.count - stops.length > MAX_STOP_COUNT_DROP) {
+      throw new Error(`Stop count dropped from ${previousEntry.count} to ${stops.length}`);
+    }
+    const built = buildStopFile(operator, stops);
+    if (previousEntry?.sha256 !== built.sha256) {
+      context.manifest = await writeSnapshot(context.outDir, operator, built);
+      updated = true;
+    }
+    console.log(
+      `${operator} ok: ${count} stops, ${updated ? "updated" : "unchanged"} in ${elapsedSeconds(startedAt)}s`,
+    );
+    return { operator, ok: true, count, sha256: built.sha256 };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.log(`${operator} failed: ${message} (${count} stops in ${elapsedSeconds(startedAt)}s)`);
+    return {
+      operator,
+      ok: false,
+      error: message,
+    };
   }
+}
 
-  const manifest = await writeSnapshot(options.outDir, updates, options.now?.());
-  return {
-    manifest,
-    outcomes: results.map((result) => result.outcome),
-  };
+function elapsedSeconds(startedAt: number): string {
+  return ((Date.now() - startedAt) / 1000).toFixed(1);
 }
