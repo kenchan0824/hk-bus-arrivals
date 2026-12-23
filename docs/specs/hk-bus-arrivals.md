@@ -6,54 +6,49 @@ Hong Kong bus services are split across four operators (KMB, Citybus, NLB, GMB),
 
 ## Solution
 
-HK Bus Arrivals ("HKBA") is a personal, installable PWA hosted statically on Vercel. On open it asks for and tracks device location, shows the nearest **Stop** (name + distance) in the header, and lists the next live **ETA** for every **Route** serving any **Stop** within the user's **Search radius** (10–100m, default 25m) across KMB, Citybus, NLB and GMB — merged into one list, soonest first. Each row shows the operator badge, **Route code**, **Destination** and next live ETA (`Due`, `3 min`), deduplicated by Route code + Destination. Routes with no live ETA (scheduled-only or absent) are hidden. Settings hold radius, language (Traditional Chinese default, Simplified Chinese, English), **Update database** and DATA.GOV.HK attribution. A bottom bar holds **Update location** and a **Play/Pause** button showing ETA auto-refresh state. No accounts and no runtime backend: the **Stop index** is built daily at build time and cached on device; the browser calls the operators' ETA APIs directly.
+HK Bus Arrivals ("HKBA") is a personal, installable PWA hosted statically on Vercel. On open it asks for and tracks device location, shows the nearest **Stop** (name + distance) in the header, and lists the next live **ETA** for every **Route** serving any **Stop** within the user's **Search radius** (10–100m, default 25m) across KMB, Citybus, NLB and GMB — merged into one list, soonest first. Each row shows the operator badge, **Route code**, **Destination** and next live ETA (`Due`, `3 min`), deduplicated by Route code + Destination. Routes with no live ETA (scheduled-only or absent) are hidden. Settings hold radius, language (Traditional Chinese default, Simplified Chinese, English), **Update database** and DATA.GOV.HK attribution. A bottom bar holds **Update location** and a **Play/Pause** button showing ETA auto-refresh state. No accounts and no runtime backend: the **Stop index** is built at build time and cached on device; the browser calls the operators' ETA APIs directly.
 
-All four operators are normalized into **one unified schema** (the same Stop, Route, Stop–Route and ETA shapes for every operator). Operator-specific fields, IDs and live-only rules are confined to per-operator adapters at the edges — the app core only ever sees the unified model.
+All four operators are normalized into **one unified Stops schema**. The stored Stop index contains **Stops only** — no routes, route memberships, destinations or timetables. Route code, Destination, ETA and live status come from each operator's all-routes-at-stop ETA response at runtime, normalized by per-operator adapters into one runtime ETA shape.
 
 ## Phases
 
 | Phase | Delivers | Demo |
 |---|---|---|
-| 1. Unified operator model & Stop index (all operators) | Shared schema for Stops, Routes, memberships and ETAs; build-time index for all four operators; runtime ETA adapters mapping raw operator payloads into the unified ETA shape; recorded-fixture tests | `crawl-index` emits one validated index containing KMB/LWB, Citybus, NLB and GMB; every operator's recorded ETA payload normalizes to the same record |
-| 2. Core app loop (all operators) | Installable PWA shell, location tracking, indexed nearby lookup, radius, client Stop-index cache, ETA fetching through the unified adapters, merged/deduped/sorted live list, 30s refresh + scroll pause + Play/Pause | Stand near stops anywhere in Hong Kong and see one merged live arrival list across all four operators (zh-HK UI) |
+| 1. Unified Stops schema & Stop index | One Stop shape for all four operators; build-time crawler emits a stops-only index (no routes stored); recorded-fixture tests | `crawl-index` emits one validated stops-only index containing KMB/LWB, Citybus, NLB and GMB Stops |
+| 2. Core app loop (all operators) | Installable PWA shell, location tracking, indexed nearby lookup, radius, client Stop-index cache, runtime ETA adapters for all four operators, merged/deduped/sorted live list, 30s refresh + scroll pause + Play/Pause | Stand near stops anywhere in Hong Kong and see one merged live arrival list across all four operators (zh-HK UI) |
 | 3. Settings, languages & edge states | Full settings panel, zh-CN/English, attribution, permission-denied + Retry screen, loading/failure/empty states, PWA polish | Switch language, tune radius, recover from denied permission or failed data |
 | 4. Daily automation & launch | Vercel + GitHub Actions daily rebuild, production verification | Daily crawl trigger; failed crawl leaves previous deployment live |
 
-### Phase 1 — Unified operator model & Stop index (all operators)
+### Phase 1 — Unified Stops schema & Stop index
 
-**Goal:** one schema and one normalized data layer covering all four operators, before any UI is built on it.
+**Goal:** one Stops schema and one stops-only index covering all four operators, before any UI or ETA work is built on it.
 
-- **Unified schema (shared TypeScript types + JSON schema):**
-  - `Stop`: namespaced `id` (`{operator}:{sourceStopId}`), `operator` (`KMB | CTB | NLB | GMB`; KMB covers LWB), `name` (`{ zhHK, zhCN, en }`), `lat`, `lon`.
-  - `Route`: namespaced `id` (`{operator}:{sourceRouteId}`), `operator`, `code` (displayed Route code), `destination` (`{ zhHK, zhCN, en }`), `direction` (`inbound | outbound | null`), `serviceType`/variant where the operator has one (e.g. KMB service type, GMB region/variant). Route code alone is not a unique key across operators or GMB regions.
-  - `StopRoute`: `{ stopId, routeId }` membership table. A Stop can belong to Routes from any operator; no operator-specific shape leaks into the app.
-  - `EtaRecord` (runtime normalized record): `{ operator, stopId, routeId, etaAt, live }` where `etaAt` is an absolute instant (ISO-8601 UTC) and `live` is true only for a genuine live estimate.
-- **Build-time crawler (`crawl-index`)** emits one compact, deterministic Stop index JSON (`{ version, generatedAt, stops, routes, stopRoutes }`) for all operators:
-  - KMB/LWB: `/stop`, `/route`, `/route-stop` (case-sensitive IDs; LWB included).
-  - Citybus: `route-stop/CTB/{route}/{inbound|outbound}` for all 409 routes plus `/stop/{id}` for unique zero-padded 6-digit stop IDs (no bulk stop list).
-  - NLB: `route.php?action=list` (66 routes), per-route `stop.php?action=list`; `routeId` encodes direction; stop IDs may be route-variant and are kept namespaced by source ID.
-  - GMB: CSDI `STOP_GMB` GeoJSON for stop coordinates; `data.etagmb.gov.hk` routes/route-stops for names and memberships; region + `route_id` variant preserved in the Route identity.
-  - Bounded concurrency, retries/backoff, timeouts, browser-like User-Agent; output validates against the shared schema.
-- **Runtime ETA adapters** (one per operator, same output shape) call the all-routes-at-stop endpoint — KMB `/stop-eta/{stop_id}`, Citybus DPO batch `/v1/transport/batch/stop-eta/CTB/{stop_id}`, NLB DPO batch `/v1/transport/batch/stop-eta/NLB/{stop_id}`, GMB `/eta/stop/{stop_id}` — normalize timestamps and live status, and drop non-live entries using operator rules:
-  - KMB: drop missing/empty ETA and remark `Scheduled Bus`.
-  - Citybus: drop empty ETA and remarks pointing at another operator (e.g. `KMB Cycle` — covered by the KMB request).
-  - NLB: drop `noGPS: 1`; keep `noGPS: 0`.
-  - GMB: drop `enabled:false` or remark `Scheduled`; keep `Delayed`.
-- **Tests:** schema validation over all fixtures; crawler seam with recorded raw snapshots from all four operators asserting deterministic normalized output and known quirks; runtime adapter unit tests mapping recorded raw ETA payloads into `EtaRecord` with the live-only rules; timestamp normalization tests.
+- **Unified Stop schema** (shared TypeScript type + JSON schema):
+  - `id`: namespaced `{operator}:{sourceStopId}`; `operator`: `KMB | CTB | NLB | GMB` (KMB covers LWB); `name`: `{ zhHK, zhCN, en }` (fallback to an available language when one is missing); `lat`, `lon`.
+  - That is the whole stored record. No route code, route ID, direction, destination, membership or ETA is persisted in the Stop index.
+- **Build-time crawler (`crawl-index`)** emits one compact, deterministic stops-only JSON (`{ version, generatedAt, stops: Stop[] }`) for all operators:
+  - KMB/LWB: `/stop` only — bulk stops with coordinates and trilingual names; no `/route` or `/route-stop` crawl.
+  - Citybus: no bulk stop list, so route/route-stop calls are used **only to discover unique stop IDs**, then `/stop/{id}` supplies each Stop's name and coordinates; route memberships are discarded.
+  - NLB: route list + per-route stop list to collect unique Stops; routeId/direction are discarded; source stop IDs are namespaced.
+  - GMB: CSDI `STOP_GMB` GeoJSON for stop coordinates plus GMB stop data for names, keyed by stop ID; region/route variants are discarded.
+  - Bounded concurrency, retries/backoff, timeouts, browser-like User-Agent; duplicate stop IDs within an operator are merged; output validates against the shared schema.
+- **Tests:** crawler seam with recorded raw snapshots from all four operators asserting deterministic stops-only output, namespaced IDs, coordinate/name normalization and dedupe; schema validation over all fixtures.
 
 ### Phase 2 — Core app loop (all operators)
 
-**Goal:** a usable end-to-end app on the unified schema, merging live arrivals from all operators.
+**Goal:** a usable end-to-end app on the unified Stop schema, merging live arrivals from all operators.
 
 - **PWA shell:** Vite + React + TypeScript + `vite-plugin-pwa`, plain CSS. Manifest name `HK Bus Arrivals`, short name `HKBA`; installable standalone on iPhone/Android. Header shows nearest Stop name + distance and a settings button. Body shows one merged arrival list (no per-stop cards). Bottom bar has **Update location** and **Play/Pause**.
 - **Location:** request permission on open; track every 30s while open, on foreground return, and immediately via **Update location**. Tracking is independent of Play/Pause. Straight-line distance; header shows the globally nearest Stop even if beyond the radius; body filters to `distance ≤ Search radius`.
-- **Client Stop-index cache:** cache the JSON + last-updated marker in localStorage; first run requires a successful fetch (loading shown); later runs re-fetch if the last-update date is not today (HKT); **Update database** forces a fetch; a failed fetch never replaces the cached index.
+- **Client Stop-index cache:** cache the stops JSON + last-updated marker in localStorage; first run requires a successful fetch (loading shown); later runs re-fetch if the last-update date is not today (HKT); **Update database** forces a fetch; a failed fetch never replaces the cached index.
 - **Proximity lookup:** indexed spatial lookup over the Stop index — not a brute-force scan of every Stop. Library choice is deferred to its own discussion (research pointer: `kdbush` + `geokdbush`); the spec only fixes the non-brute-force constraint.
 - **Search radius:** 10–100m control, default 25m, persisted in localStorage, applies immediately.
-- **Arrival list:** fetch ETAs per Nearby Stop through the unified adapters (all operators in parallel, bounded); failed requests leave the current list as-is and retry next tick. Combine live `EtaRecord`s from all Nearby Stops; show only the next arrival per Route; dedupe by (Route code + Destination) keeping the soonest; sort by ETA ascending, ties by Route code. Each row shows operator badge, Route code, Destination and relative ETA (`Due` under 60s, else `N min`).
+- **Runtime ETA adapters (all operators):** call each Nearby Stop's all-routes-at-stop endpoint — KMB `/stop-eta/{stop_id}`, Citybus DPO batch `/v1/transport/batch/stop-eta/CTB/{stop_id}`, NLB DPO batch `/v1/transport/batch/stop-eta/NLB/{stop_id}`, GMB `/eta/stop/{stop_id}` — and normalize responses into one runtime record: `{ operator, stopId, routeCode, destination: { zhHK, zhCN, en }, etaAt, live }`. Route code and Destination come from the response, not the Stop index. `etaAt` is an absolute instant (ISO-8601 UTC). Failed requests leave the current list as-is and retry next tick.
+- **Live-only filter (in adapters):** KMB drop missing/empty ETA and remark `Scheduled Bus`; Citybus drop empty ETA and remarks pointing at another operator (e.g. `KMB Cycle` — covered by the KMB request); NLB drop `noGPS: 1`, keep `noGPS: 0`; GMB drop `enabled:false` or remark `Scheduled`, keep `Delayed`.
+- **Arrival list:** combine live runtime records from all Nearby Stops; show only the next arrival per Route; dedupe by (Route code + Destination) keeping the soonest; sort by ETA ascending, ties by Route code. Each row shows operator badge, Route code, Destination and relative ETA (`Due` under 60s, else `N min`).
 - **Refresh state machine:** poll ETAs every 30s when auto-refresh is playing, the page is at the top, and the document is visible. Scrolling down pauses polling; scrolling back to top resumes it unless manually paused. **Play/Pause** toggles manual pause/resume and its icon/label reflects the effective updating state. Foreground return triggers an immediate ETA refresh.
-- **UI language:** Traditional Chinese only in this phase; Vite/React/TS as above.
-- **Tests:** Playwright seam against the production build with stubbed geolocation, network interception (recorded raw operator responses for all four operators), fake clock and seeded localStorage; unit seams for distance, relative time, dedupe/sort.
+- **UI language:** Traditional Chinese only in this phase.
+- **Tests:** Playwright seam against the production build with stubbed geolocation, network interception (recorded raw operator responses for all four operators), fake clock and seeded localStorage; adapter unit tests mapping recorded raw ETA payloads into the runtime record with live-only filtering and timestamp normalization; unit seams for distance, relative time, dedupe/sort.
 
 ### Phase 3 — Settings, languages & edge states
 
@@ -80,8 +75,8 @@ All four operators are normalized into **one unified schema** (the same Stop, Ro
 
 - Tests assert external behaviour at public seams, not implementation details; deterministic, no live operator APIs.
 - **Seam 1 — built PWA in a real browser (Playwright, primary):** production build on `localhost`, stubbed geolocation, recorded raw operator API responses via network interception, fake clock, seeded localStorage. Covers all four operators end-to-end in Phase 2, then edge states in Phase 3.
-- **Seam 2 — build-time crawler:** callable module with injected network, fed recorded raw API snapshots (KMB/LWB, Citybus, NLB, GMB); asserts the emitted unified Stop index is deterministic and handles operator quirks.
-- **Unit seams (Vitest):** unified schema validation; operator ETA adapters against recorded raw payloads (live-only filtering, timestamp normalization); pure functions for distance, relative time formatting, dedupe/sort. Spatial lookup unit seam is defined when the geo-index decision is made.
+- **Seam 2 — build-time crawler:** callable module with injected network, fed recorded raw API snapshots (KMB/LWB, Citybus, NLB, GMB); asserts the emitted stops-only unified index is deterministic and handles operator quirks.
+- **Unit seams (Vitest):** unified Stop schema validation; runtime ETA adapters against recorded raw payloads (live-only filtering, timestamp normalization, route/destination mapping); pure functions for distance, relative time formatting, dedupe/sort. Spatial lookup unit seam is defined when the geo-index decision is made.
 - Seams remain open to amendment.
 
 ## Out of Scope
