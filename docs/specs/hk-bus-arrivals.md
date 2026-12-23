@@ -44,7 +44,7 @@ All four operators share **one unified Stops schema**, but each operator is craw
 }
 ```
 
-- **Meta JSON (`stops-meta.json`)** is written after the four processes report. It is keyed by operator and records each operator file's update time, stop count and SHA-1 hash:
+- **Meta JSON (`stops-meta.json`)** is keyed by operator and records each operator file's update time, stop count and SHA-1 hash:
 
 ```json
 {
@@ -58,10 +58,17 @@ All four operators share **one unified Stops schema**, but each operator is craw
 }
 ```
 
-  - Each process writes its JSON only after a successful crawl. If an operator's process fails or does not update, its previous file and meta entry (old `updatedAt`, `stopsCount`, `sha1`) are retained while the other operators still refresh.
-  - One operator process failing or not updating does not block or alter the other three files. If an operator has no previous file at all (first run), the overall build fails rather than publishing an incomplete index.
+  - **Immediate meta update:** each process updates meta as soon as its own stops file is written — there is no separate end-of-run aggregation. All four processes share one lock protecting the meta read-modify-write. Each process follows this flow:
+    1. Write the new stops JSON to a temporary stops file (same directory/filesystem).
+    2. Acquire the meta lock and read the current meta (or initialise an empty meta if none exists).
+    3. Rename the temporary stops file into place (atomic replace of that operator's file).
+    4. Replace only this operator's meta entry (`updatedAt`, `stopsCount`, `sha1` of the written file) and overwrite the meta file atomically (write temp meta, then rename).
+    5. Release the meta lock.
+  - The lock serialises meta updates from concurrent operator processes, so no process can lose another operator's entry. Each process only replaces its own operator entry and preserves the other three.
+  - If a process fails before the rename, its temporary file is discarded and its previous stops file and meta entry (old `updatedAt`, `stopsCount`, `sha1`) remain untouched, while the other operators still refresh. Locks are always released (including on failure).
+  - If an operator has no previous file at all (first run), the overall build fails rather than publishing an incomplete index.
   - `sha1` is the SHA-1 hex digest of the exact per-operator JSON file bytes; `stopsCount` equals the length of its `stops` array.
-- **Tests:** each operator process tested independently with recorded raw snapshots asserting deterministic per-operator output (including under parallel worker execution), namespaced IDs, coordinate/name normalization, dedupe and shared-schema validation; meta tests covering all-updated and partial-update runs (old timestamps/counts/hashes preserved, SHA-1 matching file bytes); one failing process leaving other outputs intact; no route/route-membership data present in any file.
+- **Tests:** each operator process tested independently with recorded raw snapshots asserting deterministic per-operator output (including under parallel worker execution), namespaced IDs, coordinate/name normalization, dedupe and shared-schema validation; meta update flow tests covering temp-write → locked meta read → atomic stops rename → meta overwrite, concurrent processes updating different operator entries without lost updates, lock release on failure, leftover temp cleanup, old timestamps/counts/hashes preserved for failed operators, and SHA-1 matching file bytes; one failing process leaving other outputs intact; no route/route-membership data present in any file.
 
 ### Phase 2 — Core app loop (all operators)
 
@@ -95,7 +102,7 @@ All four operators share **one unified Stops schema**, but each operator is craw
 
 **Goal:** keep the per-operator Stop files fresh automatically without a runtime backend.
 
-- **Build pipeline (ADR-0001):** Vercel Hobby project connected to the private repo `kenchan0824/hk-bus-arrivals`; the Vercel production build runs the four independent operator crawl processes, aggregates `stops-meta.json`, then builds the app. Generated Stop files and meta JSON are gitignored and never committed.
+- **Build pipeline (ADR-0001):** Vercel Hobby project connected to the private repo `kenchan0824/hk-bus-arrivals`; the Vercel production build runs the four independent operator crawl processes (each updates its own stops file and meta entry immediately through the locked flow; no separate aggregation step), then builds the app. Generated Stop files and meta JSON are gitignored and never committed.
 - **Daily refresh:** GitHub Actions schedule at 05:30 HKT (21:30 UTC) POSTs to a Vercel Deploy Hook stored as the `VERCEL_DEPLOY_HOOK` repo secret. Each operator updates independently; an operator that fails or has no update keeps its previous published file and old timestamp, stop count and SHA-1 in meta, while updated operators still deploy. If no complete usable set exists (or the overall build fails), the previous deployment stays live.
 - **Launch checks:** document ops setup, verify attribution/privacy (location never leaves device), run the full Playwright suite against the production build.
 - **Tests:** workflow/build configuration checks, per-operator partial-update/fallback checks and production smoke test.
