@@ -6,12 +6,12 @@ Recorded raw KMB/LWB API snapshots drive the tests at the build-time crawler sea
 
 **Blocked by:** 01 Shared crawl modules
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Recorded KMB/LWB fixture yields the expected normalized Stops, each with a precision-7 `geohash` matching its coordinates.
-- [ ] Only the bulk `/stop` endpoint is used for KMB Stop data.
-- [ ] Duplicate Stop IDs within KMB are merged.
-- [ ] Missing language name fields fall back to an available language.
-- [ ] Output validates against the shared Stop schema and serializes deterministically as the `stops-KMB.json` document.
-- [ ] Tests run offline at the build-time crawler seam with no live API calls.
-- [ ] No meta handling or publication logic is included.
+- [x] Recorded KMB/LWB fixture yields the expected normalized Stops, each with a precision-7 `geohash` matching its coordinates.
+- [x] Only the bulk `/stop` endpoint is used for KMB Stop data.
+- [x] Duplicate Stop IDs within KMB are merged.
+- [x] Missing language name fields fall back to an available language.
+- [x] Output validates against the shared Stop schema and serializes deterministically as the `stops-KMB.json` document.
+- [x] Tests run offline at the build-time crawler seam with no live API calls.
+- [x] No meta handling or publication logic is included.
