@@ -2,25 +2,25 @@
 
 ## Problem Statement
 
-Hong Kong bus services are split across four operators (KMB, Citybus, NLB, GMB), each with its own apps and data APIs. A rider standing on a street often has several operator poles within a few tens of metres and just wants to know which buses are actually coming next, live. Existing options require knowing which operator's app to open or searching route by route; there is no small personal tool that listens to device location and merges live arrivals from nearby stops of all four operators.
+Hong Kong bus services are split across four operators (KMB, Citybus, NLB, GMB), each with its own apps and data APIs. A rider standing on a street often has several operator poles within a few tens of metres and just wants to know which buses are coming next. Existing options require knowing which operator's app to open or searching route by route; there is no small personal tool that listens to device location and merges estimated arrivals from nearby stops of all four operators.
 
 ## Solution
 
 HK Bus Arrivals ("HKBA") is a personal, installable PWA hosted statically on Vercel with no accounts and no runtime backend.
 
-- **Main screen:** header shows the nearest **Stop** (name + distance) and a settings button; body shows one merged live arrival list (no per-stop cards); bottom bar has **Update location** and **Play/Pause**.
+- **Main screen:** header shows the nearest **Stop** (name + distance) and a settings button; body shows one merged arrival list (no per-stop cards); bottom bar has **Update location** and **Play/Pause**.
 - **Arrival list:** merged across KMB, Citybus, NLB and GMB for all Stops within the **Search radius** (10–100m, default 25m), soonest first.
-- **Rows:** operator badge, **Route code**, **Destination** and next live ETA (`Due`, `3 min`); deduplicated by Route code + Destination; Routes with no live ETA are hidden.
+- **Rows:** operator badge, **Route code**, **Destination** and next ETA (`Due`, `3 min`); deduplicated by Route code + Destination; Routes with no ETA are hidden.
 - **Settings:** Search radius, language (Traditional Chinese default, Simplified Chinese, English), **Update database**, and DATA.GOV.HK attribution.
 - **Stop data:** one unified Stops schema; each operator is crawled by its own process and emits its own JSON file; a meta JSON records each operator's update time, stop count and SHA-1 hash.
-- **Stored data:** Stops only — no routes, route memberships, destinations or timetables. Route code, Destination, ETA and live status come from the operators' all-routes-at-stop ETA responses at runtime via per-operator adapters.
+- **Stored data:** Stops only — no routes, route memberships, destinations or timetables. Route code, Destination and ETA come from the operators' all-routes-at-stop ETA responses at runtime via per-operator adapters.
 
 ## Phases
 
 | Phase | Delivers | Demo |
 |---|---|---|
 | 1. Unified Stops schema & per-operator Stop files | One shared Stop schema; four independent operator crawl processes, each emitting its own stops JSON; one meta JSON with per-operator update time, stops count and SHA-1 hash; recorded-fixture tests | Running the Phase 1 pipeline updates each operator independently and writes `stops-{KMB,CTB,NLB,GMB}.json` plus `stops-meta.json` |
-| 2. Core app loop (all operators) | Installable PWA shell, location tracking, indexed nearby lookup, radius, per-Stop IndexedDB cache driven by meta, runtime ETA adapters for all four operators, merged/deduped/sorted live list, 30s refresh + scroll pause + Play/Pause | Stand near stops anywhere in Hong Kong and see one merged live arrival list across all four operators (zh-HK UI) |
+| 2. Core app loop (all operators) | Installable PWA shell, location tracking, indexed nearby lookup, radius, per-Stop IndexedDB cache driven by meta, runtime ETA adapters for all four operators, merged/deduped/sorted ETA list, 30s refresh + scroll pause + Play/Pause | Stand near stops anywhere in Hong Kong and see one merged arrival list across all four operators (zh-HK UI) |
 | 3. Settings, languages & edge states | Full settings panel, zh-CN/English, attribution, permission-denied + Retry screen, loading/failure/empty states, PWA polish | Switch language, tune radius, recover from denied permission or failed data |
 | 4. Daily automation & launch | Vercel + GitHub Actions daily rebuild, per-operator update handling, production verification | Daily crawl trigger; independent operator updates; failed crawl leaves previous data/deployment live |
 
@@ -118,7 +118,7 @@ Locking and failure semantics:
 
 ### Phase 2 — Core app loop (all operators)
 
-**Goal:** a usable end-to-end app on the unified Stop schema, merging live arrivals from all operators.
+**Goal:** a usable end-to-end app on the unified Stop schema, merging arrivals from all operators.
 
 **PWA shell and location:**
 
@@ -155,20 +155,19 @@ Locking and failure semantics:
 **Runtime ETA adapters (all operators):**
 
 - Endpoints: KMB `/stop-eta/{stop_id}`; Citybus DPO batch `/v1/transport/batch/stop-eta/CTB/{stop_id}`; NLB DPO batch `/v1/transport/batch/stop-eta/NLB/{stop_id}`; GMB `/eta/stop/{stop_id}`.
-- Normalize to one runtime record: `{ operator, stop_id, route_code, destination_tc, destination_sc, destination_en, eta_at, live }`.
+- Normalize to one runtime record: `{ operator, stop_id, route_code, destination_tc, destination_sc, destination_en, eta_at }`.
 - Route code and Destination come from the response, not the Stop files; `eta_at` is an absolute instant (ISO-8601 UTC).
 - Failed requests leave the current list as-is and retry next tick.
 
-**Live-only filter (in adapters):**
+**ETA filter (in adapters):**
 
-- KMB: drop missing/empty ETA and remark `Scheduled Bus`.
-- Citybus: drop empty ETA and remarks pointing at another operator (e.g. `KMB Cycle`, covered by the KMB request).
-- NLB: drop `noGPS: 1`; keep `noGPS: 0`.
-- GMB: drop `enabled:false` or remark `Scheduled`; keep `Delayed`.
+- Keep every arrival record that has a non-empty valid ETA timestamp; drop only records with missing, empty or invalid ETA.
+- Do not filter on remark, `noGPS`, `enabled` or scheduled/delayed labels — a bus with an ETA is shown either way.
+- A Route whose records all lack an ETA is hidden (no arrivals).
 
 **Arrival list:**
 
-- Combine live runtime records from all Nearby Stops; show only the next arrival per Route.
+- Combine runtime records from all Nearby Stops; show only the next arrival per Route.
 - Dedupe by (Route code + Destination) keeping the soonest; sort by ETA ascending, ties by Route code.
 - Each row: operator badge, Route code, Destination, relative ETA (`Due` under 60s, else `N min`).
 
@@ -185,7 +184,7 @@ Locking and failure semantics:
 
 - Playwright seam against the production build with stubbed geolocation, recorded raw operator responses for all four operators plus per-operator stop files/meta, fake clock, seeded IndexedDB/localStorage.
 - Storage: only `stops` and `operator_meta` stores exist (no cached meta blob); one `stops` entry per Stop; update-time gating (later `updated_at` → download; equal/older → skip); first-run full fetch; atomic per-operator replacement (old Stops deleted, new inserted individually, `operator_meta` updated); rollback and partial failures.
-- Unit seams: adapters mapping raw ETA payloads with live-only filtering and timestamp normalization; distance, relative time, dedupe/sort.
+- Unit seams: adapters mapping raw ETA payloads with ETA-presence filtering and timestamp normalization; distance, relative time, dedupe/sort.
 
 ### Phase 3 — Settings, languages & edge states
 
@@ -211,7 +210,7 @@ Locking and failure semantics:
 **Empty states:**
 
 - No Stop within radius → `No stops within {radius}m` with radius control access; header still shows nearest Stop.
-- Stops in range but no live ETA → `No live arrivals`; header still shows nearest Stop.
+- Stops in range but no ETA → `No arrivals`; header still shows nearest Stop.
 - No cached Stops at all (e.g. first-run failure) → header shows no nearest Stop; recovery is via **Update database**.
 
 **PWA polish:** icons, theme colours, service-worker app-shell caching verified on iPhone/Android install.
@@ -241,17 +240,17 @@ Locking and failure semantics:
 
 ## Testing Decisions
 
-- Tests assert external behaviour at public seams, not implementation details; deterministic, no live operator APIs.
+- Tests assert external behaviour at public seams, not implementation details; deterministic, no real operator API calls.
 - **Seam 1 — built PWA in a real browser (Playwright, primary):** production build on `localhost`, stubbed geolocation, recorded raw operator API responses via network interception, fake clock, seeded IndexedDB/localStorage. Covers all operators end-to-end in Phase 2, then edge states in Phase 3.
 - **Seam 2 — build-time crawler:** four per-operator crawl processes plus locked meta update flow, injected network, recorded raw API snapshots (KMB/LWB, Citybus, NLB, GMB). Asserts deterministic stops-only files, hash-gated updates, per-operator update times, stop counts, SHA-1 hashes and partial-update/partial-failure behaviour.
-- **Unit seams (Vitest):** Stop schema validation; runtime ETA adapters (live-only filtering, timestamp normalization, route/destination mapping); pure functions for distance, relative time, dedupe/sort; meta/file hash verification. Spatial lookup unit seam is defined when the geo-index decision is made.
+- **Unit seams (Vitest):** Stop schema validation; runtime ETA adapters (ETA-presence filtering, timestamp normalization, route/destination mapping); pure functions for distance, relative time, dedupe/sort; meta/file hash verification. Spatial lookup unit seam is defined when the geo-index decision is made.
 - Seams remain open to amendment.
 
 ## Out of Scope
 
 - Journey planning, routing, maps, manual stop/route search fallback, favourite stops.
 - Accounts, login, sync, sharing, multi-user support.
-- Scheduled timetables or showing scheduled/non-live estimates; historical arrivals; fares; service alerts.
+- Timetable browsing; historical arrivals; fares; service alerts.
 - Native iOS/Android apps or a CLI.
 - Any runtime backend, database, or Vercel serverless/cron functions.
 - Push notifications, background location tracking, offline ETA fetching.
@@ -266,6 +265,6 @@ Locking and failure semantics:
 - **Data facts:**
   - All four operator APIs are keyless and send `Access-Control-Allow-Origin: *`.
   - No "nearby stops" API exists, hence the prebuilt Stop files.
-  - ETAs change roughly once a minute; some estimates are scheduled-only (`Scheduled Bus`, `noGPS:1`, GMB `Scheduled`), so live-only filtering is required.
+  - ETAs change roughly once a minute; some records are flagged as scheduled estimates (`Scheduled Bus`, `noGPS`, GMB `Scheduled`) but still carry ETA timestamps and are included; only records without a valid ETA are dropped.
   - DATA.GOV.HK terms require source attribution.
 - **Vocabulary/decisions:** use terms defined in `GLOSSARY.md` (Operator, Stop, Route, Route code, Destination, ETA, Nearby stop, Nearest stop, Search radius, Stop index); architecture recorded in ADR-0001.
