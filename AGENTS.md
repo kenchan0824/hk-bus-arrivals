@@ -4,7 +4,7 @@
 
 ### Issue tracker
 
-Issues live in GitHub Issues on `kenchan0824/hk-bus-arrivals`. See `docs/agents/issue-tracker.md`.
+Issues live as local files under `.scratch/<feature-slug>/issues/`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
