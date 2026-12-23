@@ -24,13 +24,14 @@ All four operators share **one unified Stops schema**, but each operator is craw
 **Goal:** one shared Stops schema, four independent operator processes, per-operator JSON files and one meta JSON.
 
 - **Unified Stop schema** (shared TypeScript type + JSON schema, used by every operator file):
-  - `id`: namespaced `{operator}:{sourceStopId}`; `operator`: `KMB | CTB | NLB | GMB` (KMB covers LWB); `name`: `{ zhHK, zhCN, en }` (fallback to an available language when one is missing); `lat`, `lon`.
+  - `id`: namespaced `{operator}:{sourceStopId}`; `operator`: `KMB | CTB | NLB | GMB` (KMB covers LWB); flat name fields `name_tc`, `name_sc`, `name_en` (fallback to an available language when one is missing); `lat`, `lon`.
+  - Operator source mapping: KMB/CTB/GMB map `name_tc` / `name_sc` / `name_en` directly (GMB names come from `/route-stop/{route_id}/{route_seq}` records, since `/stop/{stop_id}` has no name fields); NLB maps `stopName_c` → `name_tc`, `stopName_s` → `name_sc`, `stopName_e` → `name_en`.
   - That is the whole Stop record. No route code, route ID, direction, destination, membership or ETA is persisted in any Stop file.
 - **Four separated crawl processes** (one per operator, total 4). Each process fetches, maps and validates only its own operator's data, and writes its own JSON file:
   - `stops-KMB.json` — KMB/LWB: `/stop` only (bulk stops with coordinates and trilingual names); no `/route` or `/route-stop` crawl.
   - `stops-CTB.json` — Citybus: no bulk stop list, so route/route-stop calls are used **only to discover unique stop IDs**, then `/stop/{id}` supplies each Stop's name and coordinates; route memberships are discarded.
   - `stops-NLB.json` — NLB: route list + per-route stop list to collect unique Stops; routeId/direction are discarded.
-  - `stops-GMB.json` — GMB: CSDI `STOP_GMB` GeoJSON for stop coordinates plus GMB stop data for names, keyed by stop ID; region/route variants are discarded.
+  - `stops-GMB.json` — GMB: CSDI `STOP_GMB` GeoJSON for stop coordinates plus `/route-stop/{route_id}/{route_seq}` for stop names, keyed by stop ID; region/route variants are discarded.
   - **Multi-threading:** CTB, NLB and GMB processes support multi-threaded fetching through a bounded worker pool with configurable thread count, so their many per-route/per-stop requests run in parallel; KMB needs only one bulk request. Output is deterministic regardless of worker scheduling (sort/normalize before writing).
   - Each process uses retries/backoff, timeouts and a browser-like User-Agent; duplicate IDs within the operator are merged; output validates against the shared schema. Only schema/validation/HTTP helpers are shared between processes — operator source logic and outputs are separate.
   - Each per-operator JSON is self-describing with its own update time:
@@ -40,7 +41,7 @@ All four operators share **one unified Stops schema**, but each operator is craw
   "schemaVersion": 1,
   "operator": "KMB",
   "updatedAt": "2026-12-24T05:30:12+08:00",
-  "stops": [ { "id": "KMB:...", "operator": "KMB", "name": { "zhHK": "...", "zhCN": "...", "en": "..." }, "lat": 22.3, "lon": 114.1 } ]
+  "stops": [ { "id": "KMB:...", "operator": "KMB", "name_tc": "...", "name_sc": "...", "name_en": "...", "lat": 22.3, "lon": 114.1 } ]
 }
 ```
 
@@ -79,7 +80,7 @@ All four operators share **one unified Stops schema**, but each operator is craw
 - **Location:** request permission on open; track every 30s while open, on foreground return, and immediately via **Update location**. Tracking is independent of Play/Pause. Straight-line distance; header shows the globally nearest Stop even if beyond the radius; body filters to `distance ≤ Search radius`.
 - **Client data storage & Stop-index cache:**
   - **IndexedDB** (database `hkba`):
-    - `stops` store: **one entry per Stop**, keyed by the namespaced Stop `id` (`{operator}:{sourceStopId}`), storing the unified Stop record exactly as defined in the schema (`id`, `operator`, `name { zhHK, zhCN, en }`, `lat`, `lon`). No per-operator blob or raw JSON text is stored here. A non-unique index on `operator` lets the app fetch/replace all Stops for one operator.
+    - `stops` store: **one entry per Stop**, keyed by the namespaced Stop `id` (`{operator}:{sourceStopId}`), storing the unified Stop record exactly as defined in the schema (`id`, `operator`, `name_tc`, `name_sc`, `name_en`, `lat`, `lon`). No per-operator blob or raw JSON text is stored here. A non-unique index on `operator` lets the app fetch/replace all Stops for one operator.
     - `operatorMeta` store: keyed by `operator`, holding `{ schemaVersion, updatedAt, stopsCount, sha1 }`; its `updatedAt` is that operator's cached last-update time used for update gating.
     - `meta` store: key `"stops-meta"` caching the last fetched `stops-meta.json`.
   - **Stop data is never put in localStorage:** 13k Stops with trilingual names is multiple MB, beyond safe/quota-reliable localStorage, and localStorage is synchronous/blocking.
