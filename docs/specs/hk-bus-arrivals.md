@@ -24,7 +24,7 @@ All four operators share **one unified Stops schema**, but each operator is craw
 **Goal:** one shared Stops schema, four independent operator processes, per-operator JSON files and one meta JSON.
 
 - **Unified Stop schema** (shared TypeScript type + JSON schema, used by every operator file):
-  - `id`: namespaced `{operator}:{sourceStopId}`; `operator`: `KMB | CTB | NLB | GMB` (KMB covers LWB); flat name fields `name_tc`, `name_sc`, `name_en` (fallback to an available language when one is missing); `lat`, `lon`.
+  - `id`: namespaced `{operator}:{source_stop_id}`; `operator`: `KMB | CTB | NLB | GMB` (KMB covers LWB); flat name fields `name_tc`, `name_sc`, `name_en` (fallback to an available language when one is missing); `lat`, `lon`.
   - Operator source mapping: KMB/CTB/GMB map `name_tc` / `name_sc` / `name_en` directly (GMB names come from `/route-stop/{route_id}/{route_seq}` records, since `/stop/{stop_id}` has no name fields); NLB maps `stopName_c` → `name_tc`, `stopName_s` → `name_sc`, `stopName_e` → `name_en`.
   - That is the whole Stop record. No route code, route ID, direction, destination, membership or ETA is persisted in any Stop file.
 - **Four separated crawl processes** (one per operator, total 4). Each process fetches, maps and validates only its own operator's data, and writes its own JSON file:
@@ -38,9 +38,9 @@ All four operators share **one unified Stops schema**, but each operator is craw
 
 ```json
 {
-  "schemaVersion": 1,
+  "schema_version": 1,
   "operator": "KMB",
-  "updatedAt": "2026-12-24T05:30:12+08:00",
+  "updated_at": "2026-12-24T05:30:12+08:00",
   "stops": [ { "id": "KMB:...", "operator": "KMB", "name_tc": "...", "name_sc": "...", "name_en": "...", "lat": 22.3, "lon": 114.1 } ]
 }
 ```
@@ -49,28 +49,28 @@ All four operators share **one unified Stops schema**, but each operator is craw
 
 ```json
 {
-  "schemaVersion": 1,
+  "schema_version": 1,
   "operators": {
-    "KMB": { "updatedAt": "2026-12-24T05:30:12+08:00", "stopsCount": 6767, "sha1": "<40-char hex>" },
-    "CTB": { "updatedAt": "2026-12-23T05:30:09+08:00", "stopsCount": 1187, "sha1": "<40-char hex>" },
-    "NLB": { "updatedAt": "2026-12-24T05:30:10+08:00", "stopsCount": 332,  "sha1": "<40-char hex>" },
-    "GMB": { "updatedAt": "2026-12-24T05:30:14+08:00", "stopsCount": 4777, "sha1": "<40-char hex>" }
+    "KMB": { "updated_at": "2026-12-24T05:30:12+08:00", "stops_count": 6767, "sha1": "<40-char hex>" },
+    "CTB": { "updated_at": "2026-12-23T05:30:09+08:00", "stops_count": 1187, "sha1": "<40-char hex>" },
+    "NLB": { "updated_at": "2026-12-24T05:30:10+08:00", "stops_count": 332,  "sha1": "<40-char hex>" },
+    "GMB": { "updated_at": "2026-12-24T05:30:14+08:00", "stops_count": 4777, "sha1": "<40-char hex>" }
   }
 }
 ```
 
   - **Immediate, hash-gated meta update:** each process updates meta as soon as its own stops file is written — there is no separate end-of-run aggregation. Server batch updates are driven by unmatched hashes: if the candidate file's SHA-1 matches the operator's existing `sha1` in meta, nothing is updated. All four processes share one lock protecting the meta read-modify-write. Each process follows this flow:
-    1. Write the new stops JSON to a temporary stops file (same directory/filesystem) and compute its `sha1` and `stopsCount`.
+    1. Write the new stops JSON to a temporary stops file (same directory/filesystem) and compute its `sha1` and `stops_count`.
     2. Acquire the meta lock and read the current meta (or initialise an empty meta if none exists).
-    3. Compare the candidate `sha1` with this operator's existing `sha1`. If matched, discard the temporary file, **unlock meta** and stop — no stops file or meta change and `updatedAt` stays as it was.
+    3. Compare the candidate `sha1` with this operator's existing `sha1`. If matched, discard the temporary file, **unlock meta** and stop — no stops file or meta change and `updated_at` stays as it was.
     4. If unmatched, rename the temporary stops file into place (atomic replace of that operator's file).
-    5. Replace only this operator's meta entry (`updatedAt` = now, `stopsCount`, `sha1` of the written file) and overwrite the meta file atomically (write temp meta, then rename).
+    5. Replace only this operator's meta entry (`updated_at` = now, `stops_count`, `sha1` of the written file) and overwrite the meta file atomically (write temp meta, then rename).
     6. **Unlock meta** (the lock must be released in both the matched and unmatched cases, and on any failure).
   - The lock serialises meta updates from concurrent operator processes, so no process can lose another operator's entry. Each process only replaces its own operator entry and preserves the other three.
-  - If a process fails before the rename, its temporary file is discarded and its previous stops file and meta entry (old `updatedAt`, `stopsCount`, `sha1`) remain untouched, while the other operators still refresh. Locks are always released (including on failure).
+  - If a process fails before the rename, its temporary file is discarded and its previous stops file and meta entry (old `updated_at`, `stops_count`, `sha1`) remain untouched, while the other operators still refresh. Locks are always released (including on failure).
   - If an operator has no previous file at all (first run), the overall build fails rather than publishing an incomplete index.
-  - `sha1` is the SHA-1 hex digest of the exact per-operator JSON file bytes; `stopsCount` equals the length of its `stops` array.
-- **Tests:** each operator process tested independently with recorded raw snapshots asserting deterministic per-operator output (including under parallel worker execution), namespaced IDs, coordinate/name normalization, dedupe and shared-schema validation; meta update flow tests covering temp-write → locked meta read → hash comparison, matched hash as a no-op (temp discarded, same `updatedAt`, no meta write, meta unlocked), unmatched hash → atomic stops rename → meta overwrite → meta unlock, concurrent processes updating different operator entries without lost updates, lock release on failure in both branches, leftover temp cleanup, old timestamps/counts/hashes preserved for failed operators, and SHA-1 matching file bytes; one failing process leaving other outputs intact; no route/route-membership data present in any file.
+  - `sha1` is the SHA-1 hex digest of the exact per-operator JSON file bytes; `stops_count` equals the length of its `stops` array.
+- **Tests:** each operator process tested independently with recorded raw snapshots asserting deterministic per-operator output (including under parallel worker execution), namespaced IDs, coordinate/name normalization, dedupe and shared-schema validation; meta update flow tests covering temp-write → locked meta read → hash comparison, matched hash as a no-op (temp discarded, same `updated_at`, no meta write, meta unlocked), unmatched hash → atomic stops rename → meta overwrite → meta unlock, concurrent processes updating different operator entries without lost updates, lock release on failure in both branches, leftover temp cleanup, old timestamps/counts/hashes preserved for failed operators, and SHA-1 matching file bytes; one failing process leaving other outputs intact; no route/route-membership data present in any file.
 
 ### Phase 2 — Core app loop (all operators)
 
@@ -80,20 +80,20 @@ All four operators share **one unified Stops schema**, but each operator is craw
 - **Location:** request permission on open; track every 30s while open, on foreground return, and immediately via **Update location**. Tracking is independent of Play/Pause. Straight-line distance; header shows the globally nearest Stop even if beyond the radius; body filters to `distance ≤ Search radius`.
 - **Client data storage & Stop-index cache:**
   - **IndexedDB** (database `hkba`):
-    - `stops` store: **one entry per Stop**, keyed by the namespaced Stop `id` (`{operator}:{sourceStopId}`), storing the unified Stop record exactly as defined in the schema (`id`, `operator`, `name_tc`, `name_sc`, `name_en`, `lat`, `lon`). No per-operator blob or raw JSON text is stored here. A non-unique index on `operator` lets the app fetch/replace all Stops for one operator.
-    - `operatorMeta` store: keyed by `operator`, holding `{ schemaVersion, updatedAt, stopsCount, sha1 }`; its `updatedAt` is that operator's cached last-update time used for update gating.
+    - `stops` store: **one entry per Stop**, keyed by the namespaced Stop `id` (`{operator}:{source_stop_id}`), storing the unified Stop record exactly as defined in the schema (`id`, `operator`, `name_tc`, `name_sc`, `name_en`, `lat`, `lon`). No per-operator blob or raw JSON text is stored here. A non-unique index on `operator` lets the app fetch/replace all Stops for one operator.
+    - `operator_meta` store: keyed by `operator`, holding `{ schema_version, updated_at, stops_count, sha1 }`; its `updated_at` is that operator's cached last-update time used for update gating.
     - `meta` store: key `"stops-meta"` caching the last fetched `stops-meta.json`.
   - **Stop data is never put in localStorage:** 13k Stops with trilingual names is multiple MB, beyond safe/quota-reliable localStorage, and localStorage is synchronous/blocking.
-  - First run requires meta and all four operator files (loading shown); fetch and schema-validate all four, then write all Stop records and `operatorMeta` entries in one all-or-nothing read-write transaction. Later runs fetch meta with `cache: "no-store"` and download an operator's file only when meta's `updatedAt` is **later than that operator's cached `updatedAt` in `operatorMeta`** (or when that operator has no cached Stops) — client updates are driven by update time, not hash comparison. Fetch changed files with a cache-busted URL (`?v={updatedAt}`) so HTTP/CDN caches cannot return a stale file; schema-validate the parsed Stops, then in a single read-write transaction across `stops` + `operatorMeta`: delete all existing `stops` entries for that operator (via the `operator` index), `put` each new Stop as its own entry, and replace that operator's `operatorMeta` entry. If the fetch or transaction fails/aborts, the previous Stops and `operatorMeta` for that operator remain intact while other operators continue; a failed meta fetch leaves the whole cache intact. **Update database** forces meta and file refresh. On startup read all entries from the `stops` store into memory and build the spatial index; a missing/invalid stored Stop causes its operator's data to be treated as stale and refetched.
+  - First run requires meta and all four operator files (loading shown); fetch and schema-validate all four, then write all Stop records and `operator_meta` entries in one all-or-nothing read-write transaction. Later runs fetch meta with `cache: "no-store"` and download an operator's file only when meta's `updated_at` is **later than that operator's cached `updated_at` in `operator_meta`** (or when that operator has no cached Stops) — client updates are driven by update time, not hash comparison. Fetch changed files with a cache-busted URL (`?v={updated_at}`) so HTTP/CDN caches cannot return a stale file; schema-validate the parsed Stops, then in a single read-write transaction across `stops` + `operator_meta`: delete all existing `stops` entries for that operator (via the `operator` index), `put` each new Stop as its own entry, and replace that operator's `operator_meta` entry. If the fetch or transaction fails/aborts, the previous Stops and `operator_meta` for that operator remain intact while other operators continue; a failed meta fetch leaves the whole cache intact. **Update database** forces meta and file refresh. On startup read all entries from the `stops` store into memory and build the spatial index; a missing/invalid stored Stop causes its operator's data to be treated as stale and refetched.
   - **localStorage** holds only tiny preferences (Search radius, language). Current location, nearby Stops, ETA records, the spatial index and Play/Pause state are **memory-only** and never persisted; location and ETAs never leave the device.
 - **Proximity lookup:** indexed spatial lookup over the Stops loaded from IndexedDB — not a brute-force scan of every Stop. Library choice is deferred to its own discussion (research pointer: `kdbush` + `geokdbush`); the spec only fixes the non-brute-force constraint.
 - **Search radius:** 10–100m control, default 25m, persisted in localStorage, applies immediately.
-- **Runtime ETA adapters (all operators):** call each Nearby Stop's all-routes-at-stop endpoint — KMB `/stop-eta/{stop_id}`, Citybus DPO batch `/v1/transport/batch/stop-eta/CTB/{stop_id}`, NLB DPO batch `/v1/transport/batch/stop-eta/NLB/{stop_id}`, GMB `/eta/stop/{stop_id}` — and normalize responses into one runtime record: `{ operator, stopId, routeCode, destination: { zhHK, zhCN, en }, etaAt, live }`. Route code and Destination come from the response, not the Stop files. `etaAt` is an absolute instant (ISO-8601 UTC). Failed requests leave the current list as-is and retry next tick.
+- **Runtime ETA adapters (all operators):** call each Nearby Stop's all-routes-at-stop endpoint — KMB `/stop-eta/{stop_id}`, Citybus DPO batch `/v1/transport/batch/stop-eta/CTB/{stop_id}`, NLB DPO batch `/v1/transport/batch/stop-eta/NLB/{stop_id}`, GMB `/eta/stop/{stop_id}` — and normalize responses into one runtime record: `{ operator, stop_id, route_code, destination_tc, destination_sc, destination_en, eta_at, live }`. Route code and Destination come from the response, not the Stop files. `eta_at` is an absolute instant (ISO-8601 UTC). Failed requests leave the current list as-is and retry next tick.
 - **Live-only filter (in adapters):** KMB drop missing/empty ETA and remark `Scheduled Bus`; Citybus drop empty ETA and remarks pointing at another operator (e.g. `KMB Cycle` — covered by the KMB request); NLB drop `noGPS: 1`, keep `noGPS: 0`; GMB drop `enabled:false` or remark `Scheduled`, keep `Delayed`.
 - **Arrival list:** combine live runtime records from all Nearby Stops; show only the next arrival per Route; dedupe by (Route code + Destination) keeping the soonest; sort by ETA ascending, ties by Route code. Each row shows operator badge, Route code, Destination and relative ETA (`Due` under 60s, else `N min`).
 - **Refresh state machine:** poll ETAs every 30s when auto-refresh is playing, the page is at the top, and the document is visible. Scrolling down pauses polling; scrolling back to top resumes it unless manually paused. **Play/Pause** toggles manual pause/resume and its icon/label reflects the effective updating state. Foreground return triggers an immediate ETA refresh.
 - **UI language:** Traditional Chinese only in this phase.
-- **Tests:** Playwright seam against the production build with stubbed geolocation, network interception (recorded raw operator responses for all four operators plus per-operator stop files/meta), fake clock and seeded IndexedDB/localStorage; storage tests for one IndexedDB entry per Stop keyed by namespaced id, per-operator update-time gating (meta `updatedAt` later than cached → download; equal/older → skip), first-run full fetch, atomic per-operator replacement (old operator Stops deleted, new Stops inserted individually, `operatorMeta` updated), rollback leaving previous Stops intact on transaction failure, partial failures; adapter unit tests mapping recorded raw ETA payloads into the runtime record with live-only filtering and timestamp normalization; unit seams for distance, relative time, dedupe/sort.
+- **Tests:** Playwright seam against the production build with stubbed geolocation, network interception (recorded raw operator responses for all four operators plus per-operator stop files/meta), fake clock and seeded IndexedDB/localStorage; storage tests for one IndexedDB entry per Stop keyed by namespaced id, per-operator update-time gating (meta `updated_at` later than cached → download; equal/older → skip), first-run full fetch, atomic per-operator replacement (old operator Stops deleted, new Stops inserted individually, `operator_meta` updated), rollback leaving previous Stops intact on transaction failure, partial failures; adapter unit tests mapping recorded raw ETA payloads into the runtime record with live-only filtering and timestamp normalization; unit seams for distance, relative time, dedupe/sort.
 
 ### Phase 3 — Settings, languages & edge states
 
@@ -137,7 +137,7 @@ All four operators share **one unified Stops schema**, but each operator is craw
 ## Further Notes
 
 - **Deferred decision:** the spatial index for proximity/nearest lookup. Constraint: fast indexed lookup, not brute-force scan. Research pointer: `kdbush` + `geokdbush` (static k-d tree for geographic points with `around(index, lon, lat, maxResults, maxDistanceKm)`); decide before Phase 2 proximity work.
-- **Update rules:** server batch update is gated by unmatched SHA-1 hashes (matching hash → no write; different hash → replace stops file, set new `updatedAt` and update meta); client update is gated by meta `updatedAt` being later than that operator's cached last-update time.
+- **Update rules:** server batch update is gated by unmatched SHA-1 hashes (matching hash → no write; different hash → replace stops file, set new `updated_at` and update meta); client update is gated by meta `updated_at` being later than that operator's cached last-update time.
 - **To confirm/amend later:** test-seam confirmation; icons/theme colours; any additional settings.
 - **Ops setup:** GitHub Free private repos include 2,000 Actions minutes/month; Vercel Hobby works with personal private repos and Deploy Hooks (max 5 hooks, 60 triggers/hour).
 - **Data facts:** all four operator APIs are keyless and send `Access-Control-Allow-Origin: *`; no "nearby stops" API exists, hence the prebuilt Stop files; ETAs change roughly once a minute; some estimates are scheduled-only (`Scheduled Bus`, `noGPS:1`, GMB `Scheduled`), so live-only filtering is required; DATA.GOV.HK terms require source attribution.
