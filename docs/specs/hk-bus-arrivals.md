@@ -176,7 +176,7 @@ Locking and failure semantics:
 
 - Poll ETAs every 30s when auto-refresh is playing, the page is at the top, and the document is visible.
 - Scrolling down pauses polling; scrolling back to top resumes it unless manually paused.
-- **Play/Pause** toggles manual pause/resume; icon/label reflects the effective updating state.
+- **Play/Pause** toggles manual pause/resume; pressing **Play** also scrolls the page to the top so polling resumes regardless of scroll position; icon/label reflects the effective updating state.
 - Foreground return triggers an immediate ETA refresh.
 
 **UI language:** Traditional Chinese only in this phase.
