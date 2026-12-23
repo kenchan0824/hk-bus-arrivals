@@ -8,13 +8,13 @@ Hong Kong bus services are split across four operators (KMB, Citybus, NLB, GMB),
 
 HK Bus Arrivals ("HKBA") is a personal, installable PWA hosted statically on Vercel. On open it asks for and tracks device location, shows the nearest **Stop** (name + distance) in the header, and lists the next live **ETA** for every **Route** serving any **Stop** within the user's **Search radius** (10–100m, default 25m) across KMB, Citybus, NLB and GMB — merged into one list, soonest first. Each row shows the operator badge, **Route code**, **Destination** and next live ETA (`Due`, `3 min`), deduplicated by Route code + Destination. Routes with no live ETA (scheduled-only or absent) are hidden. Settings hold radius, language (Traditional Chinese default, Simplified Chinese, English), **Update database** and DATA.GOV.HK attribution. A bottom bar holds **Update location** and a **Play/Pause** button showing ETA auto-refresh state. No accounts and no runtime backend: the **Stop index** is built at build time and cached on device; the browser calls the operators' ETA APIs directly.
 
-All four operators share **one unified Stops schema**, but each operator is crawled by its **own process** and emitted as its **own JSON file** with its own update time. Only the schema is shared. A **meta JSON** records which operators updated, their update time, stop count and file hash. The stored files contain **Stops only** — no routes, route memberships, destinations or timetables. Route code, Destination, ETA and live status come from each operator's all-routes-at-stop ETA response at runtime, normalized by per-operator adapters into one runtime ETA shape.
+All four operators share **one unified Stops schema**, but each operator is crawled by its **own process** and emitted as its **own JSON file** with its own update time. Only the schema is shared. A **meta JSON** records each operator's update time, stop count and file hash (SHA-1). The stored files contain **Stops only** — no routes, route memberships, destinations or timetables. Route code, Destination, ETA and live status come from each operator's all-routes-at-stop ETA response at runtime, normalized by per-operator adapters into one runtime ETA shape.
 
 ## Phases
 
 | Phase | Delivers | Demo |
 |---|---|---|
-| 1. Unified Stops schema & per-operator Stop files | One shared Stop schema; four independent operator crawl processes, each emitting its own stops JSON with its own update time; one meta JSON with updated flag, update time, stops count and file hash; recorded-fixture tests | Running the Phase 1 pipeline updates each operator independently and writes `stops-{KMB,CTB,NLB,GMB}.json` plus `stops-meta.json` |
+| 1. Unified Stops schema & per-operator Stop files | One shared Stop schema; four independent operator crawl processes, each emitting its own stops JSON with its own update time; one meta JSON with update time, stops count and SHA-1 hash; recorded-fixture tests | Running the Phase 1 pipeline updates each operator independently and writes `stops-{KMB,CTB,NLB,GMB}.json` plus `stops-meta.json` |
 | 2. Core app loop (all operators) | Installable PWA shell, location tracking, indexed nearby lookup, radius, per-operator Stop-file cache driven by meta, runtime ETA adapters for all four operators, merged/deduped/sorted live list, 30s refresh + scroll pause + Play/Pause | Stand near stops anywhere in Hong Kong and see one merged live arrival list across all four operators (zh-HK UI) |
 | 3. Settings, languages & edge states | Full settings panel, zh-CN/English, attribution, permission-denied + Retry screen, loading/failure/empty states, PWA polish | Switch language, tune radius, recover from denied permission or failed data |
 | 4. Daily automation & launch | Vercel + GitHub Actions daily rebuild, per-operator update handling, production verification | Daily crawl trigger; independent operator updates; failed crawl leaves previous data/deployment live |
@@ -31,7 +31,8 @@ All four operators share **one unified Stops schema**, but each operator is craw
   - `stops-CTB.json` — Citybus: no bulk stop list, so route/route-stop calls are used **only to discover unique stop IDs**, then `/stop/{id}` supplies each Stop's name and coordinates; route memberships are discarded.
   - `stops-NLB.json` — NLB: route list + per-route stop list to collect unique Stops; routeId/direction are discarded.
   - `stops-GMB.json` — GMB: CSDI `STOP_GMB` GeoJSON for stop coordinates plus GMB stop data for names, keyed by stop ID; region/route variants are discarded.
-  - Each process uses bounded concurrency, retries/backoff, timeouts and a browser-like User-Agent; duplicate IDs within the operator are merged; output validates against the shared schema. Only schema/validation/HTTP helpers are shared between processes — operator source logic and outputs are separate.
+  - **Multi-threading:** CTB, NLB and GMB processes support multi-threaded fetching through a bounded worker pool with configurable thread count, so their many per-route/per-stop requests run in parallel; KMB needs only one bulk request. Output is deterministic regardless of worker scheduling (sort/normalize before writing).
+  - Each process uses retries/backoff, timeouts and a browser-like User-Agent; duplicate IDs within the operator are merged; output validates against the shared schema. Only schema/validation/HTTP helpers are shared between processes — operator source logic and outputs are separate.
   - Each per-operator JSON is self-describing with its own update time:
 
 ```json
@@ -43,24 +44,24 @@ All four operators share **one unified Stops schema**, but each operator is craw
 }
 ```
 
-- **Meta JSON (`stops-meta.json`)** is written after the four processes report. It records, per operator, whether that operator updated in this run, its file's update time, its stop count and the file hash:
+- **Meta JSON (`stops-meta.json`)** is written after the four processes report. It is keyed by operator and records each operator file's update time, stop count and SHA-1 hash:
 
 ```json
 {
   "schemaVersion": 1,
   "operators": {
-    "KMB": { "file": "stops-KMB.json", "updated": true,  "updatedAt": "2026-12-24T05:30:12+08:00", "stopsCount": 6767, "sha256": "<hex>" },
-    "CTB": { "file": "stops-CTB.json", "updated": false, "updatedAt": "2026-12-23T05:30:09+08:00", "stopsCount": 1187, "sha256": "<hex>" },
-    "NLB": { "file": "stops-NLB.json", "updated": true,  "updatedAt": "2026-12-24T05:30:10+08:00", "stopsCount": 332,  "sha256": "<hex>" },
-    "GMB": { "file": "stops-GMB.json", "updated": true,  "updatedAt": "2026-12-24T05:30:14+08:00", "stopsCount": 4777, "sha256": "<hex>" }
+    "KMB": { "updatedAt": "2026-12-24T05:30:12+08:00", "stopsCount": 6767, "sha1": "<40-char hex>" },
+    "CTB": { "updatedAt": "2026-12-23T05:30:09+08:00", "stopsCount": 1187, "sha1": "<40-char hex>" },
+    "NLB": { "updatedAt": "2026-12-24T05:30:10+08:00", "stopsCount": 332,  "sha1": "<40-char hex>" },
+    "GMB": { "updatedAt": "2026-12-24T05:30:14+08:00", "stopsCount": 4777, "sha1": "<40-char hex>" }
   }
 }
 ```
 
-  - `updated: true` means this run produced and wrote a fresh file for that operator; `updated: false` means that operator did not update and its previous file/metadata is retained (old `updatedAt`, `stopsCount`, `sha256`).
+  - Each process writes its JSON only after a successful crawl. If an operator's process fails or does not update, its previous file and meta entry (old `updatedAt`, `stopsCount`, `sha1`) are retained while the other operators still refresh.
   - One operator process failing or not updating does not block or alter the other three files. If an operator has no previous file at all (first run), the overall build fails rather than publishing an incomplete index.
-  - `sha256` is the hash of the exact per-operator JSON file bytes; `stopsCount` equals the length of its `stops` array.
-- **Tests:** each operator process tested independently with recorded raw snapshots asserting deterministic per-operator output, namespaced IDs, coordinate/name normalization, dedupe and shared-schema validation; meta tests covering all-updated and partial-update runs (`updated` flags, old timestamps preserved, counts, SHA-256 matching file bytes); one failing process leaving other outputs intact; no route/route-membership data present in any file.
+  - `sha1` is the SHA-1 hex digest of the exact per-operator JSON file bytes; `stopsCount` equals the length of its `stops` array.
+- **Tests:** each operator process tested independently with recorded raw snapshots asserting deterministic per-operator output (including under parallel worker execution), namespaced IDs, coordinate/name normalization, dedupe and shared-schema validation; meta tests covering all-updated and partial-update runs (old timestamps/counts/hashes preserved, SHA-1 matching file bytes); one failing process leaving other outputs intact; no route/route-membership data present in any file.
 
 ### Phase 2 — Core app loop (all operators)
 
@@ -68,7 +69,7 @@ All four operators share **one unified Stops schema**, but each operator is craw
 
 - **PWA shell:** Vite + React + TypeScript + `vite-plugin-pwa`, plain CSS. Manifest name `HK Bus Arrivals`, short name `HKBA`; installable standalone on iPhone/Android. Header shows nearest Stop name + distance and a settings button. Body shows one merged arrival list (no per-stop cards). Bottom bar has **Update location** and **Play/Pause**.
 - **Location:** request permission on open; track every 30s while open, on foreground return, and immediately via **Update location**. Tracking is independent of Play/Pause. Straight-line distance; header shows the globally nearest Stop even if beyond the radius; body filters to `distance ≤ Search radius`.
-- **Client Stop-index cache:** fetch `stops-meta.json` and cache it plus each operator's stops file separately in localStorage keyed by operator (JSON + update time + hash). First run requires meta and all four files (loading shown). Later runs fetch meta and download only operator files whose `sha256` differs from the cached hash or which are missing. **Update database** forces meta and file refresh. A failed download leaves that operator's cached file intact while other operators continue; a failed meta fetch leaves the whole cache intact.
+- **Client Stop-index cache:** fetch `stops-meta.json` and cache it plus each operator's stops file separately in localStorage keyed by operator (JSON + update time + hash). First run requires meta and all four files (loading shown). Later runs fetch meta and download only operator files whose `sha1` differs from the cached hash or which are missing. **Update database** forces meta and file refresh. A failed download leaves that operator's cached file intact while other operators continue; a failed meta fetch leaves the whole cache intact.
 - **Proximity lookup:** indexed spatial lookup over the combined Stops from all cached operator files — not a brute-force scan of every Stop. Library choice is deferred to its own discussion (research pointer: `kdbush` + `geokdbush`); the spec only fixes the non-brute-force constraint.
 - **Search radius:** 10–100m control, default 25m, persisted in localStorage, applies immediately.
 - **Runtime ETA adapters (all operators):** call each Nearby Stop's all-routes-at-stop endpoint — KMB `/stop-eta/{stop_id}`, Citybus DPO batch `/v1/transport/batch/stop-eta/CTB/{stop_id}`, NLB DPO batch `/v1/transport/batch/stop-eta/NLB/{stop_id}`, GMB `/eta/stop/{stop_id}` — and normalize responses into one runtime record: `{ operator, stopId, routeCode, destination: { zhHK, zhCN, en }, etaAt, live }`. Route code and Destination come from the response, not the Stop files. `etaAt` is an absolute instant (ISO-8601 UTC). Failed requests leave the current list as-is and retry next tick.
@@ -95,7 +96,7 @@ All four operators share **one unified Stops schema**, but each operator is craw
 **Goal:** keep the per-operator Stop files fresh automatically without a runtime backend.
 
 - **Build pipeline (ADR-0001):** Vercel Hobby project connected to the private repo `kenchan0824/hk-bus-arrivals`; the Vercel production build runs the four independent operator crawl processes, aggregates `stops-meta.json`, then builds the app. Generated Stop files and meta JSON are gitignored and never committed.
-- **Daily refresh:** GitHub Actions schedule at 05:30 HKT (21:30 UTC) POSTs to a Vercel Deploy Hook stored as the `VERCEL_DEPLOY_HOOK` repo secret. Each operator updates independently; an operator that fails or has no update keeps its previous published file and old timestamp with `updated: false` in meta, while updated operators still deploy. If no complete usable set exists (or the overall build fails), the previous deployment stays live.
+- **Daily refresh:** GitHub Actions schedule at 05:30 HKT (21:30 UTC) POSTs to a Vercel Deploy Hook stored as the `VERCEL_DEPLOY_HOOK` repo secret. Each operator updates independently; an operator that fails or has no update keeps its previous published file and old timestamp, stop count and SHA-1 in meta, while updated operators still deploy. If no complete usable set exists (or the overall build fails), the previous deployment stays live.
 - **Launch checks:** document ops setup, verify attribution/privacy (location never leaves device), run the full Playwright suite against the production build.
 - **Tests:** workflow/build configuration checks, per-operator partial-update/fallback checks and production smoke test.
 
@@ -103,7 +104,7 @@ All four operators share **one unified Stops schema**, but each operator is craw
 
 - Tests assert external behaviour at public seams, not implementation details; deterministic, no live operator APIs.
 - **Seam 1 — built PWA in a real browser (Playwright, primary):** production build on `localhost`, stubbed geolocation, recorded raw operator API responses via network interception, fake clock, seeded localStorage. Covers all four operators end-to-end in Phase 2, then edge states in Phase 3.
-- **Seam 2 — build-time crawler:** four per-operator crawl processes plus meta assembly, with injected network, fed recorded raw API snapshots (KMB/LWB, Citybus, NLB, GMB); asserts deterministic per-operator stops-only files, per-operator update times, updated flags, stop counts, SHA-256 file hashes and partial-update/partial-failure behaviour.
+- **Seam 2 — build-time crawler:** four per-operator crawl processes plus meta assembly, with injected network, fed recorded raw API snapshots (KMB/LWB, Citybus, NLB, GMB); asserts deterministic per-operator stops-only files (including parallel worker execution), per-operator update times, stop counts, SHA-1 file hashes and partial-update/partial-failure behaviour.
 - **Unit seams (Vitest):** unified Stop schema validation; runtime ETA adapters against recorded raw payloads (live-only filtering, timestamp normalization, route/destination mapping); pure functions for distance, relative time formatting, dedupe/sort; meta/file hash verification. Spatial lookup unit seam is defined when the geo-index decision is made.
 - Seams remain open to amendment.
 
