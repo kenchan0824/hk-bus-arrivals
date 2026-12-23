@@ -30,10 +30,11 @@ HK Bus Arrivals ("HKBA") is a personal, installable PWA hosted statically on Ver
 
 **Unified Stop schema** (shared TypeScript type + JSON schema, used by every operator file):
 
-- `id`: namespaced `{operator}:{source_stop_id}`
 - `operator`: `KMB | CTB | NLB | GMB` (KMB covers LWB)
+- `stop_id`: the operator's raw Stop ID
 - `name_tc`, `name_sc`, `name_en`: flat name fields; fallback to an available language when one is missing
 - `lat`, `lon`
+- No `id` field: `(operator, stop_id)` identifies a Stop.
 - That is the whole Stop record — no route code, route ID, direction, destination, membership or ETA is stored.
 
 **Operator name mapping:**
@@ -51,7 +52,7 @@ HK Bus Arrivals ("HKBA") is a personal, installable PWA hosted statically on Ver
 - **Multi-threading:** CTB, NLB and GMB use a bounded worker pool with configurable thread count for parallel per-route/per-stop fetching; KMB needs only one bulk request.
 - **Reliability:** retries/backoff, timeouts, browser-like User-Agent; duplicate IDs within an operator are merged; output validates against the shared schema.
 - **Sharing:** only schema, validation and HTTP helpers are shared between processes — operator source logic and outputs are separate.
-- **Determinism:** normalize and sort Stops by `id` with fixed key order/JSON formatting before writing; no timestamp inside the stops file, so identical Stops produce identical file bytes.
+- **Determinism:** normalize and sort Stops by `operator`, `stop_id` with fixed key order/JSON formatting before writing; no timestamp inside the stops file, so identical Stops produce identical file bytes.
 
 Each per-operator JSON contains only data:
 
@@ -59,7 +60,7 @@ Each per-operator JSON contains only data:
 {
   "schema_version": 1,
   "operator": "KMB",
-  "stops": [ { "id": "KMB:...", "operator": "KMB", "name_tc": "...", "name_sc": "...", "name_en": "...", "lat": 22.3, "lon": 114.1 } ]
+  "stops": [ { "operator": "KMB", "stop_id": "...", "name_tc": "...", "name_sc": "...", "name_en": "...", "lat": 22.3, "lon": 114.1 } ]
 }
 ```
 
@@ -111,7 +112,7 @@ Locking and failure semantics:
 
 **Tests:**
 
-- Each operator process independently with recorded raw snapshots: deterministic output under parallel workers, namespaced IDs, name/coordinate normalization, dedupe, schema validation.
+- Each operator process independently with recorded raw snapshots: deterministic output under parallel workers, `operator` + raw `stop_id` uniqueness, no `id` field, name/coordinate normalization, dedupe, schema validation.
 - Meta flow: temp-write → locked read → hash compare; matched hash no-op (temp discarded, same `updated_at`, no meta write, meta unlocked); unmatched hash → atomic rename → meta overwrite → meta unlock.
 - Concurrency and failure: parallel updates to different operator entries without lost updates; lock release on failure in both branches; leftover temp cleanup; old timestamps/counts/hashes preserved for failed operators.
 - Integrity: SHA-1 matches exact file bytes and `stops_count` matches array length; no route/route-membership data in any file.
@@ -131,7 +132,7 @@ Locking and failure semantics:
 **Client data storage & Stop-index cache:**
 
 - **IndexedDB** (database `hkba`):
-  - `stops` store: **one entry per Stop**, keyed by namespaced `id` (`{operator}:{source_stop_id}`), storing `{ id, operator, name_tc, name_sc, name_en, lat, lon }`; never per-operator blobs or raw JSON. A non-unique index on `operator` supports replacing one operator's Stops.
+  - `stops` store: **one entry per Stop**, storing `{ operator, stop_id, name_tc, name_sc, name_en, lat, lon }` with compound primary key `[operator, stop_id]` (keyPath `["operator", "stop_id"]`); no `id` field, never per-operator blobs or raw JSON. Keys for one operator form a contiguous key range, so replacing one operator's Stops uses that range — no separate `operator` index.
   - `operator_meta` store: keyed by `operator`, storing `{ schema_version, updated_at, stops_count, sha1 }`; `updated_at` is that operator's cached last-update time. This is the only cached metadata — `stops-meta.json` is fetched fresh, not stored in IndexedDB.
 - **localStorage:** only small preferences (Search radius, language).
 - **Memory only:** current location, nearby Stops, ETA records, spatial index, Play/Pause state. Location and ETAs are never persisted.
@@ -142,7 +143,7 @@ Locking and failure semantics:
 - **Later runs:** fetch `stops-meta.json` with `cache: "no-store"`; compare meta `updated_at` with the cached `operator_meta.updated_at` as parsed instants (not raw strings).
 - Download an operator's file only when meta `updated_at` is later than cached `updated_at`, or when that operator has no cached Stops; client update gating uses time, not hash comparison.
 - Fetch changed files with a cache-busted URL (`?v={updated_at}`) so HTTP/CDN caches cannot return a stale file; schema-validate parsed Stops.
-- In one read-write transaction across `stops` + `operator_meta`: delete all existing Stops for that operator via the `operator` index, `put` each new Stop as its own entry, and replace its `operator_meta` entry.
+- In one read-write transaction across `stops` + `operator_meta`: delete all existing Stops for that operator via the `[operator, stop_id]` key range, `put` each new Stop as its own entry (keyed by its `operator` + `stop_id`), and replace its `operator_meta` entry.
 - If fetch or transaction fails/aborts: that operator's previous Stops and `operator_meta` remain intact while other operators continue; a failed `stops-meta.json` fetch leaves both stores intact.
 - **Update database** bypasses the time gate: fetch `stops-meta.json` fresh and re-download and replace all four operator files regardless of cached `updated_at`.
 - **Startup:** read all `stops` entries into memory and build the spatial index; a missing/invalid stored Stop marks its operator's data stale and refetches it.
@@ -183,7 +184,7 @@ Locking and failure semantics:
 **Tests:**
 
 - Playwright seam against the production build with stubbed geolocation, recorded raw operator responses for all four operators plus per-operator stop files/meta, fake clock, seeded IndexedDB/localStorage.
-- Storage: only `stops` and `operator_meta` stores exist (no cached meta blob); one `stops` entry per Stop; update-time gating (later `updated_at` → download; equal/older → skip); first-run full fetch; atomic per-operator replacement (old Stops deleted, new inserted individually, `operator_meta` updated); rollback and partial failures.
+- Storage: only `stops` and `operator_meta` stores exist (no cached meta blob); one `stops` entry per Stop keyed by `[operator, stop_id]` with no `id` field; update-time gating (later `updated_at` → download; equal/older → skip); first-run full fetch; atomic per-operator replacement (old Stops deleted, new inserted individually, `operator_meta` updated); rollback and partial failures.
 - Unit seams: adapters mapping raw ETA payloads with ETA-presence filtering and timestamp normalization; distance, relative time, dedupe/sort.
 
 ### Phase 3 — Settings, languages & edge states
