@@ -88,10 +88,6 @@ export function validateStop(value: unknown): Stop {
   }
 
   const stop = value as Stop;
-  if (!Number.isFinite(stop.lat) || !Number.isFinite(stop.lon)) {
-    throw new StopValidationError(['stop coordinates must be finite numbers']);
-  }
-
   const expectedGeohash = encodeGeohash(stop.lat, stop.lon);
   if (stop.geohash !== expectedGeohash) {
     throw new StopValidationError([
@@ -102,15 +98,11 @@ export function validateStop(value: unknown): Stop {
   return stop;
 }
 
-function isMissingName(value: unknown): boolean {
-  return value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
-}
-
 function normalizeNameField(value: unknown, fallback: string): unknown {
   if (typeof value === 'string') {
     return value.trim() || fallback;
   }
-  return isMissingName(value) ? fallback : value;
+  return value == null ? fallback : value;
 }
 
 function normalizeStringField(value: unknown): unknown {
@@ -136,15 +128,16 @@ export function normalizeStop(input: StopInput): Stop {
   const stopId = normalizeStringField(input.stop_id);
   const lat = input.lat;
   const lon = input.lon;
-  const canDeriveGeohash =
-    typeof lat === 'number' &&
-    typeof lon === 'number' &&
-    Number.isFinite(lat) &&
-    Number.isFinite(lon) &&
-    lat >= -90 &&
-    lat <= 90 &&
-    lon >= -180 &&
-    lon <= 180;
+  let geohash = '';
+  if (typeof lat === 'number' && typeof lon === 'number') {
+    try {
+      geohash = encodeGeohash(lat, lon);
+    } catch (error) {
+      if (!(error instanceof RangeError)) {
+        throw error;
+      }
+    }
+  }
 
   return validateStop({
     operator,
@@ -154,6 +147,6 @@ export function normalizeStop(input: StopInput): Stop {
     name_en: normalizeNameField(input.name_en, fallbackName),
     lat,
     lon,
-    geohash: canDeriveGeohash ? encodeGeohash(lat, lon) : '',
+    geohash,
   });
 }

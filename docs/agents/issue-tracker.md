@@ -5,7 +5,7 @@ Issues and specs for this repo live as local Markdown files. No GitHub Issues, `
 ## Conventions
 
 - **Ticket location**: `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01` in dependency order (blockers first). One ticket per file, never a single combined file.
-- **Ticket shape**: title, **What to build**, **Blocked by**, **Status**, and acceptance-criteria checkboxes. Use the local ticket template.
+- **Ticket shape**: title, **What to build**, **Blocked by**, **Status**, and acceptance-criteria checkboxes.
 - **Blocking**: each ticket's **Blocked by** line names blocking tickets by number and title, or "None (can start immediately)". A ticket is unblocked when every blocker is complete.
 - **Status**: use the triage status strings from `docs/agents/triage-labels.md`. When all acceptance criteria are checked, set **Status:** `done`.
 - **Create a ticket**: write a new file under `.scratch/<feature-slug>/issues/`, creating parent directories as needed.
