@@ -6,13 +6,13 @@ Only schema, validation, HTTP helpers and the worker pool are shared. Operator s
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Unified Stop schema validates a complete Stop and rejects missing/invalid fields (including `operator`, `stop_id`, names, coordinates and `geohash`).
-- [ ] Missing language name fields fall back to an available language.
-- [ ] Precision-7 `geohash` is derived from `(lon, lat)` and matches expected values for Hong Kong coordinates.
-- [ ] Normalization sorts Stops by `operator` then `stop_id` with fixed key order and JSON formatting, so identical Stops produce identical bytes.
-- [ ] HTTP helper retries with backoff, enforces timeouts, sends a browser-like User-Agent and reports exhaustion cleanly, tested with injected network.
-- [ ] Bounded worker pool never exceeds the configured thread count, configurable per run, and returns deterministic results.
-- [ ] Unit tests run offline with no live operator API calls.
-- [ ] No Operator-specific source logic or Stop files are included.
+- [x] Unified Stop schema validates a complete Stop and rejects missing/invalid fields (including `operator`, `stop_id`, names, coordinates and `geohash`).
+- [x] Missing language name fields fall back to an available language.
+- [x] Precision-7 `geohash` is derived from `(lon, lat)` and matches expected values for Hong Kong coordinates.
+- [x] Normalization sorts Stops by `operator` then `stop_id` with fixed key order and JSON formatting, so identical Stops produce identical bytes.
+- [x] HTTP helper retries with backoff, enforces timeouts, sends a browser-like User-Agent and reports exhaustion cleanly, tested with injected network.
+- [x] Bounded worker pool never exceeds the configured thread count, configurable per run, and returns deterministic results.
+- [x] Unit tests run offline with no live operator API calls.
+- [x] No Operator-specific source logic or Stop files are included.
