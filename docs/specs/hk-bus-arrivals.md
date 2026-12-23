@@ -8,25 +8,25 @@ Hong Kong bus services are split across four operators (KMB, Citybus, NLB, GMB),
 
 HK Bus Arrivals ("HKBA") is a personal, installable PWA hosted statically on Vercel with no accounts and no runtime backend.
 
-- **Main screen:** header shows the nearest **Stop** (name + distance) and a settings button; body shows one merged arrival list (no per-stop cards); bottom bar has **Update location** and **Play/Pause**.
+- **Main screen:** header shows the nearest **Stop** (name + distance) within the **Search radius** and a settings button; body shows one merged arrival list (no per-stop cards); bottom bar has **Update location** and **Play/Pause**.
 - **Arrival list:** merged across KMB, Citybus, NLB and GMB for all Stops within the **Search radius** (10–100m, default 25m), soonest first.
 - **Rows:** operator badge, **Route code**, **Destination** and next ETA (`Due`, `3 min`); deduplicated by Route code + Destination; Routes with no ETA are hidden.
 - **Settings:** Search radius, language (Traditional Chinese default, Simplified Chinese, English), **Update database**, and DATA.GOV.HK attribution.
-- **Stop data:** one unified Stops schema; each operator is crawled by its own process and emits its own JSON file; a meta JSON records each operator's update time, stop count and SHA-1 hash.
-- **Stored data:** Stops only — no routes, route memberships, destinations or timetables. Route code, Destination and ETA come from the operators' all-routes-at-stop ETA responses at runtime via per-operator adapters.
+- **Stop data:** one unified Stops schema; each operator is crawled by its own process and emits its own JSON file containing its Stops plus a derived geohash spatial index; a meta JSON records each operator's update time, stop count and SHA-1 hash.
+- **Stored data:** Stops plus their derived geohash spatial index — no routes, route memberships, destinations or timetables. Route code, Destination and ETA come from the operators' all-routes-at-stop ETA responses at runtime via per-operator adapters.
 
 ## Phases
 
 | Phase | Delivers | Demo |
 |---|---|---|
-| 1. Unified Stops schema & per-operator Stop files | One shared Stop schema; four independent operator crawl processes, each emitting its own stops JSON; one meta JSON with per-operator update time, stops count and SHA-1 hash; recorded-fixture tests | Running the Phase 1 pipeline updates each operator independently and writes `stops-{KMB,CTB,NLB,GMB}.json` plus `stops-meta.json` |
-| 2. Core app loop (all operators) | Installable PWA shell, location tracking, indexed nearby lookup, radius, per-Stop IndexedDB cache driven by meta, runtime ETA adapters for all four operators, merged/deduped/sorted ETA list, 30s refresh + scroll pause + Play/Pause | Stand near stops anywhere in Hong Kong and see one merged arrival list across all four operators (zh-HK UI) |
+| 1. Unified Stops schema & per-operator Stop files | One shared Stop schema; four independent operator crawl processes, each emitting its own stops JSON with a persisted geohash spatial index; one meta JSON with per-operator update time, stops count and SHA-1 hash; recorded-fixture tests | Running the Phase 1 pipeline updates each operator independently and writes `stops-{KMB,CTB,NLB,GMB}.json` plus `stops-meta.json` |
+| 2. Core app loop (all operators) | Installable PWA shell, location tracking, geohash-indexed nearby lookup, radius, per-Stop IndexedDB cache driven by meta, runtime ETA adapters for all four operators, merged/deduped/sorted ETA list, 30s refresh + scroll pause + Play/Pause | Stand near stops anywhere in Hong Kong and see one merged arrival list across all four operators (zh-HK UI) |
 | 3. Settings, languages & edge states | Full settings panel, zh-CN/English, attribution, permission-denied + Retry screen, loading/failure/empty states, PWA polish | Switch language, tune radius, recover from denied permission or failed data |
 | 4. Daily automation & launch | Vercel + GitHub Actions daily rebuild, per-operator update handling, production verification | Daily crawl trigger; independent operator updates; failed crawl leaves previous data/deployment live |
 
 ### Phase 1 — Unified Stops schema & per-operator Stop files
 
-**Goal:** one shared Stops schema, four independent operator processes, per-operator JSON files and one meta JSON.
+**Goal:** one shared Stops schema, four independent operator processes, per-operator JSON files with a persisted geohash spatial index, and one meta JSON.
 
 **Unified Stop schema** (shared TypeScript type + JSON schema, used by every operator file):
 
@@ -52,17 +52,28 @@ HK Bus Arrivals ("HKBA") is a personal, installable PWA hosted statically on Ver
 - **Multi-threading:** CTB, NLB and GMB use a bounded worker pool with configurable thread count for parallel per-route/per-stop fetching; KMB needs only one bulk request.
 - **Reliability:** retries/backoff, timeouts, browser-like User-Agent; duplicate IDs within an operator are merged; output validates against the shared schema.
 - **Sharing:** only schema, validation and HTTP helpers are shared between processes — operator source logic and outputs are separate.
-- **Determinism:** normalize and sort Stops by `operator`, `stop_id` with fixed key order/JSON formatting before writing; no timestamp inside the stops file, so identical Stops produce identical file bytes.
+- **Persisted geohash index:** after normalizing, deduping and sorting an operator's Stops, each crawl process encodes every Stop's `(lon, lat)` as a standard precision-7 geohash and groups raw `stop_id` values by cell. The index is embedded in the same operator JSON, so the file SHA-1 and update gating cover both Stops and index.
+- **Determinism:** normalize and sort Stops by `operator`, `stop_id` with fixed key order/JSON formatting before writing; build the geohash index from those normalized Stops; sort cell keys and the `stop_id` arrays inside each cell; no timestamp inside the operator file, so identical Stops produce identical file bytes including the index.
 
-Each per-operator JSON contains only data:
+Each per-operator JSON contains the Stops and their derived spatial index:
 
 ```json
 {
   "schema_version": 1,
   "operator": "KMB",
-  "stops": [ { "operator": "KMB", "stop_id": "...", "name_tc": "...", "name_sc": "...", "name_en": "...", "lat": 22.3, "lon": 114.1 } ]
+  "stops": [ { "operator": "KMB", "stop_id": "stop-id-1", "name_tc": "...", "name_sc": "...", "name_en": "...", "lat": 22.3, "lon": 114.1 } ],
+  "spatial_index": {
+    "type": "geohash",
+    "precision": 7,
+    "cells": {
+      "wec2n4k": ["stop-id-1"]
+    }
+  }
 }
 ```
+
+- `cells` maps each 7-character geohash cell to that operator's raw `stop_id`s in the cell; no Stop data is duplicated in the index.
+- Empty cells are omitted; cell keys and `stop_id` arrays are sorted lexicographically.
 
 **Meta JSON (`stops-meta.json`)** — keyed by operator:
 
@@ -90,7 +101,7 @@ Each per-operator JSON contains only data:
 
 Per-process flow:
 
-1. Write candidate stops JSON to a temporary stops file; compute its `sha1` and `stops_count`.
+1. Write candidate operator JSON (Stops + geohash spatial index) to a temporary stops file; compute its `sha1` and `stops_count`.
 2. Acquire the meta lock; read current meta (or initialise an empty meta if none exists).
 3. Compare candidate `sha1` with this operator's existing `sha1`:
    - **Matched:** discard the temporary file, unlock meta and stop — no stops file or meta change; `updated_at` stays unchanged.
@@ -112,10 +123,10 @@ Locking and failure semantics:
 
 **Tests:**
 
-- Each operator process independently with recorded raw snapshots: deterministic output under parallel workers, `operator` + raw `stop_id` uniqueness, no `id` field, name/coordinate normalization, dedupe, schema validation.
+- Each operator process independently with recorded raw snapshots: deterministic output under parallel workers, `operator` + raw `stop_id` uniqueness, no `id` field, name/coordinate normalization, dedupe, schema validation, deterministic precision-7 geohash cells (sorted cell keys and `stop_id` arrays, no empty cells).
 - Meta flow: temp-write → locked read → hash compare; matched hash no-op (temp discarded, same `updated_at`, no meta write, meta unlocked); unmatched hash → atomic rename → meta overwrite → meta unlock.
 - Concurrency and failure: parallel updates to different operator entries without lost updates; lock release on failure in both branches; leftover temp cleanup; old timestamps/counts/hashes preserved for failed operators.
-- Integrity: SHA-1 matches exact file bytes and `stops_count` matches array length; no route/route-membership data in any file.
+- Integrity: SHA-1 matches exact file bytes (Stops + spatial index) and `stops_count` matches array length; `spatial_index` cells match the Stops' coordinates exactly; no route/route-membership data in any file.
 
 ### Phase 2 — Core app loop (all operators)
 
@@ -127,30 +138,38 @@ Locking and failure semantics:
 - Request location permission on open; update every 30s while open and on foreground return.
 - **Update location:** immediately fetches a fresh position, recomputes nearest/nearby Stops and triggers an ETA refresh.
 - Location tracking is independent of Play/Pause.
-- Straight-line distance; header shows the globally nearest Stop even if beyond radius; body filters to `distance ≤ Search radius`.
+- Great-circle ("straight-line") distance in metres; a Stop is a Nearby stop when `distance ≤ Search radius`. The header's Nearest stop is the closest of the Nearby stops; if there is no Nearby stop, no nearest Stop is shown.
 
 **Client data storage & Stop-index cache:**
 
 - **IndexedDB** (database `hkba`):
   - `stops` store: **one entry per Stop**, storing `{ operator, stop_id, name_tc, name_sc, name_en, lat, lon }` with compound primary key `[operator, stop_id]` (keyPath `["operator", "stop_id"]`); no `id` field, never per-operator blobs or raw JSON. Keys for one operator form a contiguous key range, so replacing one operator's Stops uses that range — no separate `operator` index.
   - `operator_meta` store: keyed by `operator`, storing `{ schema_version, updated_at, stops_count, sha1 }`; `updated_at` is that operator's cached last-update time. This is the only cached metadata — `stops-meta.json` is fetched fresh, not stored in IndexedDB.
+  - `spatial_index` store: keyed by `operator`, storing that operator's published `{ type: "geohash", precision: 7, cells }`; each cell maps to raw `stop_id` values resolved against the `stops` store via `(operator, stop_id)`. The index is cached, not rebuilt in the browser.
 - **localStorage:** only small preferences (Search radius, language).
-- **Memory only:** current location, nearby Stops, ETA records, spatial index, Play/Pause state. Location and ETAs are never persisted.
+- **Memory only:** current location, Nearby/Nearest Stops, ETA records, Play/Pause state. Location and ETAs are never persisted.
 
 **Stop-index fetch and update flow:**
 
-- **First run:** requires `stops-meta.json` and all four operator files (loading shown); fetch and schema-validate all four, then write all Stop records and `operator_meta` entries in one all-or-nothing read-write transaction.
+- **First run:** requires `stops-meta.json` and all four operator files (loading shown); fetch and schema-validate all four (Stops + spatial index), then write all Stop records, `operator_meta` entries and `spatial_index` entries in one all-or-nothing read-write transaction across the three stores.
 - **Later runs:** fetch `stops-meta.json` with `cache: "no-store"`; compare meta `updated_at` with the cached `operator_meta.updated_at` as parsed instants (not raw strings).
-- Download an operator's file only when meta `updated_at` is later than cached `updated_at`, or when that operator has no cached Stops; client update gating uses time, not hash comparison.
-- Fetch changed files with a cache-busted URL (`?v={updated_at}`) so HTTP/CDN caches cannot return a stale file; schema-validate parsed Stops.
-- In one read-write transaction across `stops` + `operator_meta`: delete all existing Stops for that operator via the `[operator, stop_id]` key range, `put` each new Stop as its own entry (keyed by its `operator` + `stop_id`), and replace its `operator_meta` entry.
-- If fetch or transaction fails/aborts: that operator's previous Stops and `operator_meta` remain intact while other operators continue; a failed `stops-meta.json` fetch leaves both stores intact.
-- **Update database** bypasses the time gate: fetch `stops-meta.json` fresh and re-download and replace all four operator files regardless of cached `updated_at`.
-- **Startup:** read all `stops` entries into memory and build the spatial index; a missing/invalid stored Stop marks its operator's data stale and refetches it.
+- Download an operator's file only when meta `updated_at` is later than cached `updated_at`, or when that operator has no cached Stops or no cached `spatial_index`; client update gating uses time, not hash comparison.
+- Fetch changed files with a cache-busted URL (`?v={updated_at}`) so HTTP/CDN caches cannot return a stale file; schema-validate parsed Stops and spatial index.
+- In one read-write transaction across `stops` + `operator_meta` + `spatial_index`: delete all existing Stops for that operator via the `[operator, stop_id]` key range, `put` each new Stop as its own entry (keyed by its `operator` + `stop_id`), replace its `operator_meta` entry, and replace its `spatial_index` entry.
+- If fetch or transaction fails/aborts: that operator's previous Stops, `operator_meta` and `spatial_index` remain intact while other operators continue; a failed `stops-meta.json` fetch leaves all three stores intact.
+- **Update database** bypasses the time gate: fetch `stops-meta.json` fresh and re-download and replace all four operator files and their `spatial_index` entries regardless of cached `updated_at`.
+- **Startup:** read all `stops` entries and each operator's `spatial_index` entry into memory; do not rebuild the index. A missing/invalid stored Stop or a missing/invalid stored `spatial_index` marks that operator's data stale and refetches it.
 
 **Proximity lookup and radius:**
 
-- Indexed spatial lookup over Stops loaded from IndexedDB — not a brute-force scan of every Stop. Library choice is deferred to its own discussion (research pointer: `kdbush` + `geokdbush`).
+- Proximity lookup uses the persisted per-operator geohash index loaded from IndexedDB plus exact great-circle distance filtering — not a brute-force scan of every Stop and no runtime index rebuild.
+- Query:
+  1. Encode the current location as a precision-7 geohash cell.
+  2. Look up that cell and its 8 neighboring cells (3×3 block) across the loaded operator indexes; each cell supplies candidate raw `stop_id`s, resolved to Stops in memory via `(operator, stop_id)`.
+  3. Compute great-circle distance from the current location to every candidate; keep only those with `distance ≤ Search radius`.
+  4. Sort kept Stops by distance ascending, tie-breaking by operator order `KMB → CTB → NLB → GMB` then `stop_id`; the first is the header's Nearest stop. If none are kept, there are no Nearby stops and no nearest Stop.
+- **Coverage:** at Hong Kong's latitude a precision-7 geohash cell is about 141m (east-west) × 152m (north-south), both larger than the 100m maximum Search radius, so the 3×3 block always contains every Stop within radius, including at cell boundaries. Changing the maximum radius or covered region requires rechecking precision and neighborhood.
+- The same great-circle distance function drives radius filtering, nearest selection and displayed distance; geohash is only a candidate prefilter, never the distance measure.
 - Search radius: 10–100m control, default 25m, persisted in localStorage, applies immediately.
 
 **Runtime ETA adapters (all operators):**
@@ -184,8 +203,8 @@ Locking and failure semantics:
 **Tests:**
 
 - Playwright seam against the production build with stubbed geolocation, recorded raw operator responses for all four operators plus per-operator stop files/meta, fake clock, seeded IndexedDB/localStorage.
-- Storage: only `stops` and `operator_meta` stores exist (no cached meta blob); one `stops` entry per Stop keyed by `[operator, stop_id]` with no `id` field; update-time gating (later `updated_at` → download; equal/older → skip); first-run full fetch; atomic per-operator replacement (old Stops deleted, new inserted individually, `operator_meta` updated); rollback and partial failures.
-- Unit seams: adapters mapping raw ETA payloads with ETA-presence filtering and timestamp normalization; distance, relative time, dedupe/sort.
+- Storage: only `stops`, `operator_meta` and `spatial_index` stores exist (no cached meta blob); one `stops` entry per Stop keyed by `[operator, stop_id]` with no `id` field; `spatial_index` keyed by `operator` mirrors the published index; update-time gating (later `updated_at` → download; equal/older → skip); first-run full fetch; atomic per-operator replacement across all three stores (old Stops deleted, new inserted individually, `operator_meta` and `spatial_index` replaced); rollback and partial failures; missing/invalid stored index triggers refetch.
+- Unit seams: adapters mapping raw ETA payloads with ETA-presence filtering and timestamp normalization; geohash encoding, neighbor cells, 3×3 candidate completeness vs brute-force oracle, great-circle distance, deterministic distance filtering/nearest-within-radius; relative time, dedupe/sort.
 
 ### Phase 3 — Settings, languages & edge states
 
@@ -210,7 +229,7 @@ Locking and failure semantics:
 
 **Empty states:**
 
-- No Stop within radius → `No stops within {radius}m` with radius control access; header still shows nearest Stop.
+- No Stop within radius → `No stops within {radius}m` with radius control access; header shows no nearest Stop.
 - Stops in range but no ETA → `No arrivals`; header still shows nearest Stop.
 - No cached Stops at all (e.g. first-run failure) → header shows no nearest Stop; recovery is via **Update database**.
 
@@ -243,8 +262,8 @@ Locking and failure semantics:
 
 - Tests assert external behaviour at public seams, not implementation details; deterministic, no real operator API calls.
 - **Seam 1 — built PWA in a real browser (Playwright, primary):** production build on `localhost`, stubbed geolocation, recorded raw operator API responses via network interception, fake clock, seeded IndexedDB/localStorage. Covers all operators end-to-end in Phase 2, then edge states in Phase 3.
-- **Seam 2 — build-time crawler:** four per-operator crawl processes plus locked meta update flow, injected network, recorded raw API snapshots (KMB/LWB, Citybus, NLB, GMB). Asserts deterministic stops-only files, hash-gated updates, per-operator update times, stop counts, SHA-1 hashes and partial-update/partial-failure behaviour.
-- **Unit seams (Vitest):** Stop schema validation; runtime ETA adapters (ETA-presence filtering, timestamp normalization, route/destination mapping); pure functions for distance, relative time, dedupe/sort; meta/file hash verification. Spatial lookup unit seam is defined when the geo-index decision is made.
+- **Seam 2 — build-time crawler:** four per-operator crawl processes plus locked meta update flow, injected network, recorded raw API snapshots (KMB/LWB, Citybus, NLB, GMB). Asserts deterministic operator files (Stops + geohash spatial index), hash-gated updates, per-operator update times, stop counts, SHA-1 hashes and partial-update/partial-failure behaviour.
+- **Unit seams (Vitest):** Stop and spatial-index schema validation; geohash encoding and neighbor-cell lookup; 3×3 candidate completeness against a brute-force oracle at precision 7 across Hong Kong coordinates, cell boundaries and max radius 100m; great-circle distance; distance filtering, deterministic sorting and nearest-within-radius selection (none when empty); runtime ETA adapters (ETA-presence filtering, timestamp normalization, route/destination mapping); relative time, dedupe/sort; meta/file hash verification.
 - Seams remain open to amendment.
 
 ## Out of Scope
@@ -259,7 +278,6 @@ Locking and failure semantics:
 
 ## Further Notes
 
-- **Deferred decision:** spatial index for proximity/nearest lookup. Constraint: fast indexed lookup, not brute-force scan. Research pointer: `kdbush` + `geokdbush` (static k-d tree with `around(index, lon, lat, maxResults, maxDistanceKm)`); decide before Phase 2 proximity work.
 - **To confirm/amend later:** test-seam confirmation; icons/theme colours; any additional settings.
 - **Build-time risk to verify:** the CTB/NLB/GMB crawls must finish (and fetch the previous published files) within Vercel Hobby's build time limit; tune worker concurrency if needed.
 - **Ops setup:** GitHub Free private repos include 2,000 Actions minutes/month; Vercel Hobby works with personal private repos and Deploy Hooks (max 5 hooks, 60 triggers/hour).
