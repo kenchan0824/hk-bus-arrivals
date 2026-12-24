@@ -1,10 +1,14 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { runStopsPipeline, type OperatorCrawler } from '../src/pipeline';
+import {
+  runStopsPipeline,
+  type OperatorCrawler,
+  type PipelineFileSystem,
+} from '../src/pipeline';
 import { OPERATORS, serializeStopsDocument, type Operator, type Stop } from '../src/shared';
 import type { FetchLike } from '../src/shared/http';
 
@@ -157,6 +161,31 @@ async function writePreviousState(
   return { metaText, entries };
 }
 
+function makeProductionSeed(
+  documents: Record<Operator, string>,
+  updatedAt = '2026-12-23T21:30:00.000Z',
+): { production: Record<string, string>; metaText: string } {
+  const entries: Partial<Record<Operator, MetaEntryLiteral>> = {};
+  for (const operator of OPERATORS) {
+    const document = documents[operator];
+    entries[operator] = {
+      updated_at: updatedAt,
+      stops_count: stopsCountOf(document),
+      sha1: sha1OfText(document),
+    };
+  }
+  const metaText = `${JSON.stringify(
+    { schema_version: 1, operators: entries },
+    null,
+    2,
+  )}\n`;
+  const production: Record<string, string> = { 'stops-meta.json': metaText };
+  for (const operator of OPERATORS) {
+    production[`stops-${operator}.json`] = documents[operator];
+  }
+  return { production, metaText };
+}
+
 function makeCrawlers(
   documents: Partial<Record<Operator, string>>,
   delays: Partial<Record<Operator, number>> = {},
@@ -252,26 +281,7 @@ describe('runStopsPipeline', () => {
     it('seeds the working directory from the production deployment before Operators start', async () => {
       const outputDir = await makeOutputDir();
       const productionDocuments = allDocuments('prod');
-      const productionEntries: Partial<Record<Operator, MetaEntryLiteral>> = {};
-      for (const operator of OPERATORS) {
-        const document = productionDocuments[operator];
-        productionEntries[operator] = {
-          updated_at: '2026-12-23T21:30:00.000Z',
-          stops_count: stopsCountOf(document),
-          sha1: sha1OfText(document),
-        };
-      }
-      const productionMeta = `${JSON.stringify(
-        { schema_version: 1, operators: productionEntries },
-        null,
-        2,
-      )}\n`;
-      const production: Record<string, string> = {
-        'stops-meta.json': productionMeta,
-      };
-      for (const operator of OPERATORS) {
-        production[`stops-${operator}.json`] = productionDocuments[operator];
-      }
+      const { production, metaText: productionMeta } = makeProductionSeed(productionDocuments);
 
       const baseFetch = createRecordedOperatorFetch({ production });
       const requestedUrls: string[] = [];
@@ -305,24 +315,7 @@ describe('runStopsPipeline', () => {
     it('seeds production files even when Operators produce new content', async () => {
       const outputDir = await makeOutputDir();
       const productionDocuments = allDocuments('prod');
-      const productionEntries: Partial<Record<Operator, MetaEntryLiteral>> = {};
-      for (const operator of OPERATORS) {
-        const document = productionDocuments[operator];
-        productionEntries[operator] = {
-          updated_at: '2026-12-23T21:30:00.000Z',
-          stops_count: stopsCountOf(document),
-          sha1: sha1OfText(document),
-        };
-      }
-      const productionMeta = `${JSON.stringify(
-        { schema_version: 1, operators: productionEntries },
-        null,
-        2,
-      )}\n`;
-      const production: Record<string, string> = { 'stops-meta.json': productionMeta };
-      for (const operator of OPERATORS) {
-        production[`stops-${operator}.json`] = productionDocuments[operator];
-      }
+      const { production } = makeProductionSeed(productionDocuments);
 
       const freshDocuments = allDocuments('fresh');
       const result = await runStopsPipeline({
@@ -626,19 +619,123 @@ describe('runStopsPipeline', () => {
       await writePreviousState(outputDir, previousDocuments);
       await writeFile(join(outputDir, 'stops-meta.json'), '{ broken', 'utf8');
 
-      const result = await runStopsPipeline({
+      await expect(
+        runStopsPipeline({
+          outputDir,
+          crawlers: makeCrawlers(allDocuments('new')),
+          now: fixedNow,
+        }),
+      ).rejects.toThrow(/First-ever Stops build failed for Operator\(s\): /);
+      expect(await readdir(outputDir)).toEqual([]);
+
+      // The lock was released, so a later complete run succeeds.
+      const retry = await runStopsPipeline({
         outputDir,
         crawlers: makeCrawlers(allDocuments('new')),
         now: fixedNow,
       });
+      expect(retry.firstRun).toBe(true);
+      expect((await readdir(outputDir)).sort()).toEqual(ALL_FILENAMES);
+    });
+
+    it('restores the previous Stop file and meta entry when meta rename fails', async () => {
+      const outputDir = await makeOutputDir();
+      const previousDocuments = allDocuments('old');
+      const previous = await writePreviousState(outputDir, previousDocuments);
+      const nextDocuments = allDocuments('new');
+      const metaPath = join(outputDir, 'stops-meta.json');
+      let failedMetaRename = false;
+      const fs: Partial<PipelineFileSystem> = {
+        rename: async (from, to) => {
+          if (to === metaPath && !failedMetaRename) {
+            failedMetaRename = true;
+            throw new Error('injected meta rename failure');
+          }
+          await rename(from, to);
+        },
+      };
+
+      const result = await runStopsPipeline({
+        outputDir,
+        crawlers: makeCrawlers(nextDocuments),
+        now: fixedNow,
+        fs,
+      });
+
+      expect(failedMetaRename).toBe(true);
+      const failedOperators = OPERATORS.filter(
+        (operator) => result.operators[operator].status === 'failed',
+      );
+      expect(failedOperators).toHaveLength(1);
+      const failedOperator = failedOperators[0]!;
+      expect(await readFile(join(outputDir, `stops-${failedOperator}.json`), 'utf8')).toBe(
+        previousDocuments[failedOperator],
+      );
+      const meta = await readMeta(outputDir);
+      expect(meta.operators[failedOperator]).toEqual(previous.entries[failedOperator]);
 
       for (const operator of OPERATORS) {
-        expect(result.operators[operator].status).toBe('failed');
+        if (operator === failedOperator) continue;
+        expect(result.operators[operator].status).toBe('updated');
         expect(await readFile(join(outputDir, `stops-${operator}.json`), 'utf8')).toBe(
-          previousDocuments[operator],
+          nextDocuments[operator],
+        );
+        const entry = meta.operators[operator]!;
+        expect(entry).toEqual({
+          updated_at: fixedNow().toISOString(),
+          stops_count: stopsCountOf(nextDocuments[operator]),
+          sha1: sha1OfText(nextDocuments[operator]),
+        });
+        const bytes = await readFile(join(outputDir, `stops-${operator}.json`));
+        expect(entry.sha1).toBe(createHash('sha1').update(bytes).digest('hex'));
+      }
+      expect((await readdir(outputDir)).sort()).toEqual(ALL_FILENAMES);
+
+      // The lock was released, so retrying publishes the previously failed Operator.
+      const retry = await runStopsPipeline({
+        outputDir,
+        crawlers: makeCrawlers(nextDocuments),
+        now: fixedNow,
+      });
+      expect(retry.operators[failedOperator].status).toBe('updated');
+      expect((await readdir(outputDir)).sort()).toEqual(ALL_FILENAMES);
+    });
+
+    it('cleans up the candidate temp file when writing it fails', async () => {
+      const outputDir = await makeOutputDir();
+      const previousDocuments = allDocuments('old');
+      const previous = await writePreviousState(outputDir, previousDocuments);
+      const nextDocuments = allDocuments('new');
+      let injected = false;
+      const fs: Partial<PipelineFileSystem> = {
+        writeFile: async (path, text) => {
+          await writeFile(path, text, 'utf8');
+          if (!injected && path.includes(`stops-KMB.json.tmp-`)) {
+            injected = true;
+            throw new Error('injected candidate write failure');
+          }
+        },
+      };
+
+      const result = await runStopsPipeline({
+        outputDir,
+        crawlers: makeCrawlers(nextDocuments),
+        now: fixedNow,
+        fs,
+      });
+
+      expect(injected).toBe(true);
+      expect(result.operators.KMB).toMatchObject({ status: 'failed' });
+      expect(await readFile(join(outputDir, 'stops-KMB.json'), 'utf8')).toBe(
+        previousDocuments.KMB,
+      );
+      expect((await readMeta(outputDir)).operators.KMB).toEqual(previous.entries.KMB);
+      for (const operator of ['CTB', 'NLB', 'GMB'] as const) {
+        expect(result.operators[operator].status).toBe('updated');
+        expect(await readFile(join(outputDir, `stops-${operator}.json`), 'utf8')).toBe(
+          nextDocuments[operator],
         );
       }
-      expect(await readFile(join(outputDir, 'stops-meta.json'), 'utf8')).toBe('{ broken');
       expect((await readdir(outputDir)).sort()).toEqual(ALL_FILENAMES);
     });
 
@@ -659,6 +756,71 @@ describe('runStopsPipeline', () => {
       ).rejects.toThrow(/First-ever Stops build failed for Operator\(s\): NLB/);
 
       // No incomplete Stop set, temp files, or held lock remains.
+      expect(await readdir(outputDir)).toEqual([]);
+    });
+
+    it('fails the build and cleans up when an Operator fails with only a partial previous set', async () => {
+      const outputDir = await makeOutputDir();
+      await writeFile(
+        join(outputDir, 'stops-KMB.json'),
+        makeDocument('KMB', ['KMB-stale-1']),
+        'utf8',
+      );
+      const crawlers = makeCrawlers(allDocuments('first'));
+      crawlers.NLB = async () => {
+        throw new Error('NLB failure');
+      };
+
+      await expect(
+        runStopsPipeline({
+          outputDir,
+          crawlers,
+          now: fixedNow,
+        }),
+      ).rejects.toThrow(/First-ever Stops build failed for Operator\(s\): NLB/);
+      expect(await readdir(outputDir)).toEqual([]);
+    });
+
+    it('fails the build and cleans up when an Operator fails with partial/empty meta', async () => {
+      const outputDir = await makeOutputDir();
+      await writeFile(
+        join(outputDir, 'stops-meta.json'),
+        `${JSON.stringify({ schema_version: 1, operators: {} }, null, 2)}\n`,
+        'utf8',
+      );
+      const crawlers = makeCrawlers(allDocuments('first'));
+      crawlers.GMB = async () => {
+        throw new Error('GMB failure');
+      };
+
+      await expect(
+        runStopsPipeline({
+          outputDir,
+          crawlers,
+          now: fixedNow,
+        }),
+      ).rejects.toThrow(/First-ever Stops build failed for Operator\(s\): GMB/);
+      expect(await readdir(outputDir)).toEqual([]);
+    });
+
+    it('fails the build and cleans up when meta and Stop files are inconsistent', async () => {
+      const outputDir = await makeOutputDir();
+      const previousDocuments = allDocuments('old');
+      await writePreviousState(outputDir, previousDocuments);
+      // Corrupt one Stop file so its bytes no longer match the meta sha1.
+      await writeFile(join(outputDir, 'stops-CTB.json'), makeDocument('CTB', ['CTB-tampered']), 'utf8');
+      const crawlers = makeCrawlers(allDocuments('new'));
+      crawlers.KMB = async () => {
+        throw new Error('KMB failure');
+      };
+
+      await expect(
+        runStopsPipeline({
+          outputDir,
+          crawlers,
+          now: fixedNow,
+        }),
+      ).rejects.toThrow(/First-ever Stops build failed for Operator\(s\): KMB/);
       expect(await readdir(outputDir)).toEqual([]);
     });
   });

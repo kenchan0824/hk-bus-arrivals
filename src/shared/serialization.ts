@@ -5,10 +5,30 @@ import {
   type Stop,
 } from './stop';
 
-function compareCodeUnits(left: string, right: string): number {
+/** Compares strings lexicographically by UTF-16 code unit. */
+export function compareCodeUnits(left: string, right: string): number {
   if (left < right) return -1;
   if (left > right) return 1;
   return 0;
+}
+
+/**
+ * Compares identifiers numerically when both are decimal integers that fit
+ * safely in a number, otherwise falls back to code-unit order.
+ */
+export function compareIdentifiers(left: string, right: string): number {
+  if (/^\d+$/.test(left) && /^\d+$/.test(right)) {
+    const leftNumber = Number(left);
+    const rightNumber = Number(right);
+    if (
+      Number.isSafeInteger(leftNumber) &&
+      Number.isSafeInteger(rightNumber) &&
+      leftNumber !== rightNumber
+    ) {
+      return leftNumber - rightNumber;
+    }
+  }
+  return compareCodeUnits(left, right);
 }
 
 /** Returns a new array sorted canonically by operator, then stop_id. */

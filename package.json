@@ -6,11 +6,12 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "pipeline": "vite-node src/pipeline/cli.ts"
+    "pipeline": "vite-node src/pipeline/cli-entry.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "^5.9.0",
+    "vite-node": "^3.2.4",
     "vitest": "^3.2.0"
   },
   "dependencies": {

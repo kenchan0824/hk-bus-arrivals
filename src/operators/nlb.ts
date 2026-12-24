@@ -1,4 +1,5 @@
 import {
+  compareIdentifiers,
   createHttpClient,
   normalizeStop,
   runWorkerPool,
@@ -41,21 +42,6 @@ function firstNonBlank(current: unknown, incoming: unknown): unknown {
   return isBlank(current) && !isBlank(incoming) ? incoming : current;
 }
 
-function compareRouteIds(left: string, right: string): number {
-  const leftNumeric = /^\d+$/.test(left);
-  const rightNumeric = /^\d+$/.test(right);
-  if (leftNumeric && rightNumeric) {
-    const leftNumber = Number(left);
-    const rightNumber = Number(right);
-    if (leftNumber !== rightNumber) {
-      return leftNumber - rightNumber;
-    }
-  }
-  if (left < right) return -1;
-  if (left > right) return 1;
-  return 0;
-}
-
 function parseRouteIds(response: unknown): string[] {
   if (!isRecord(response) || !Array.isArray(response.routes)) {
     throw new Error('NLB route list response is malformed: expected a routes array');
@@ -73,7 +59,7 @@ function parseRouteIds(response: unknown): string[] {
     routeIds.add(routeId);
   }
 
-  return [...routeIds].sort(compareRouteIds);
+  return [...routeIds].sort(compareIdentifiers);
 }
 
 function parseCoordinate(value: unknown): number {
