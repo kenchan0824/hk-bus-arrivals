@@ -1,11 +1,24 @@
 import { resolve } from 'node:path';
 import { OPERATORS } from '../shared';
-import { runStopsPipeline } from './orchestrate';
+import {
+  runStopsPipeline,
+  type OperatorRunResult,
+  type StopsPipelineOptions,
+  type StopsPipelineResult,
+} from './orchestrate';
+
+const DEFAULT_CONCURRENCY = 4;
 
 interface CliOptions {
   outputDir: string;
   productionBaseUrl?: string;
   concurrency?: number;
+}
+
+export interface CliRuntime {
+  log?: (message: string) => void;
+  warn?: (message: string) => void;
+  runPipeline?: (options: StopsPipelineOptions) => Promise<StopsPipelineResult>;
 }
 
 const USAGE = `Usage: npm run pipeline -- [options]
@@ -66,29 +79,79 @@ export function parseCliOptions(
   };
 }
 
+function formatSeconds(milliseconds: number): string {
+  return `${(milliseconds / 1000).toFixed(1)}s`;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export async function runStopsPipelineCli(
   argv: readonly string[] = process.argv.slice(2),
   env: Record<string, string | undefined> = process.env,
+  runtime: CliRuntime = {},
 ): Promise<void> {
   const options = parseCliOptions(argv, env);
+  const log = runtime.log ?? ((message: string) => console.log(message));
+  const warn = runtime.warn ?? ((message: string) => console.warn(message));
+  const runPipeline = runtime.runPipeline ?? runStopsPipeline;
+
   if (options === undefined) {
-    console.log(USAGE);
+    log(USAGE);
     return;
   }
 
-  const result = await runStopsPipeline(options);
-  console.log(
-    `Stops pipeline finished (${result.firstRun ? 'first-ever build' : 'incremental build'}, ${
-      result.seeded ? 'seeded from production' : 'no production seed'
-    }).`,
+  const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
+  log('Stops pipeline starting...');
+  log(`Output directory: ${options.outputDir}`);
+  log(
+    `Concurrency: ${concurrency}${options.concurrency === undefined ? ' (default)' : ''} per Operator`,
   );
-  for (const operator of OPERATORS) {
-    const operatorResult = result.operators[operator];
-    if (operatorResult.status === 'failed') {
-      console.warn(`  ${operator}: failed, kept previous Stop file and meta entry`);
-    } else {
-      console.log(`  ${operator}: ${operatorResult.status}`);
-    }
+  log(
+    options.productionBaseUrl === undefined
+      ? 'Production seeding: skipped (no production deployment URL)'
+      : `Production seeding: ${options.productionBaseUrl}`,
+  );
+
+  const result = await runPipeline({
+    ...options,
+    onOperatorStart: (operator) => {
+      log(`${operator}: crawling Stops...`);
+    },
+    onOperatorComplete: (operatorResult) => {
+      const seconds = formatSeconds(operatorResult.elapsedMs);
+      if (operatorResult.status === 'failed') {
+        warn(`${operatorResult.operator}: failed after ${seconds}: ${errorMessage(operatorResult.error)}`);
+        return;
+      }
+      const hashStatus = operatorResult.status === 'updated' ? 'hash changed' : 'hash unchanged';
+      log(
+        `${operatorResult.operator}: ${operatorResult.summary.stops_count} stops, ${hashStatus}, ${seconds}`,
+      );
+    },
+  });
+
+  const results = OPERATORS.map((operator) => result.operators[operator]);
+  const failures = results.filter(
+    (operatorResult): operatorResult is Extract<OperatorRunResult, { status: 'failed' }> =>
+      operatorResult.status === 'failed',
+  );
+  const updated = results.filter((operatorResult) => operatorResult.status === 'updated').length;
+  const unchanged = results.filter((operatorResult) => operatorResult.status === 'unchanged').length;
+  const succeeded = results.length - failures.length;
+  const failureDetail = failures.length > 0 ? `, ${failures.length} failed` : '';
+  log(
+    `Stops pipeline finished: ${succeeded}/${results.length} Operators succeeded (${updated} hash changed, ${unchanged} hash unchanged${failureDetail}; ${
+      result.firstRun ? 'first-ever build' : 'incremental build'
+    }, ${result.seeded ? 'seeded from production' : 'no production seed'}).`,
+  );
+
+  if (failures.length === results.length) {
+    throw new AggregateError(
+      failures.map((failure) => failure.error),
+      `All Operators failed: ${failures.map((failure) => failure.operator).join(', ')}`,
+    );
   }
 }
 

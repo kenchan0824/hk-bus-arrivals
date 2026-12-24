@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crawlCtbStops } from '../operators/ctb';
 import { crawlGmbStops } from '../operators/gmb';
@@ -207,8 +207,8 @@ export async function publishOperatorStops(
 }
 
 export type OperatorRunResult =
-  | PublishOperatorResult
-  | { operator: Operator; status: 'failed'; error: unknown };
+  | (PublishOperatorResult & { elapsedMs: number })
+  | { operator: Operator; status: 'failed'; error: unknown; elapsedMs: number };
 
 export interface StopsPipelineOptions {
   outputDir: string;
@@ -224,6 +224,10 @@ export interface StopsPipelineOptions {
   lockOptions?: MetaLockOptions;
   /** Injectable filesystem seam for the locked publish flow. */
   fs?: Partial<PipelineFileSystem>;
+  /** Called when each Operator crawl starts. */
+  onOperatorStart?: (operator: Operator) => void;
+  /** Called when each Operator crawl completes, succeeds, or fails. */
+  onOperatorComplete?: (result: OperatorRunResult) => void;
 }
 
 export interface StopsPipelineResult {
@@ -270,27 +274,11 @@ async function hasCompletePreviousSet(outputDir: string): Promise<boolean> {
   return true;
 }
 
-async function cleanupPublishedOutput(outputDir: string): Promise<void> {
-  let names: string[];
-  try {
-    names = await readdir(outputDir);
-  } catch (error) {
-    if (isNotFound(error)) return;
-    throw error;
-  }
-  await Promise.all(
-    names
-      .filter((name) => name.startsWith('stops-'))
-      .map((name) => rm(join(outputDir, name), { recursive: true, force: true })),
-  );
-}
-
 /**
  * Runs the four independent Operator Stop processes. Before they start, the
  * working directory is seeded from the current production deployment when
- * one exists. A failure without a complete previous published set fails the
- * build; otherwise the failed Operator keeps its previous Stop file and meta
- * entry while the other Operators refresh.
+ * one exists. Operator failures are isolated: a failed Operator keeps its
+ * previous Stop file and meta entry while the other Operators refresh.
  */
 export async function runStopsPipeline(
   options: StopsPipelineOptions,
@@ -316,6 +304,8 @@ export async function runStopsPipeline(
   const results = await Promise.all(
     OPERATORS.map(async (operator): Promise<OperatorRunResult> => {
       const crawl = options.crawlers?.[operator] ?? DEFAULT_CRAWLERS[operator];
+      const startedAt = performance.now();
+      options.onOperatorStart?.(operator);
       try {
         const result = await publishOperatorStops({
           operator,
@@ -327,29 +317,24 @@ export async function runStopsPipeline(
           lockOptions: options.lockOptions,
           fs: options.fs,
         });
-        return result;
+        const finished = { ...result, elapsedMs: performance.now() - startedAt };
+        options.onOperatorComplete?.(finished);
+        return finished;
       } catch (error) {
-        return { operator, status: 'failed', error };
+        const failed = {
+          operator,
+          status: 'failed' as const,
+          error,
+          elapsedMs: performance.now() - startedAt,
+        };
+        options.onOperatorComplete?.(failed);
+        return failed;
       }
     }),
   );
 
   for (const result of results) {
     operators[result.operator] = result;
-  }
-
-  const failures = results.filter(
-    (result): result is Extract<OperatorRunResult, { status: 'failed' }> =>
-      result.status === 'failed',
-  );
-  if (firstRun && failures.length > 0) {
-    const names = failures.map((failure) => failure.operator).join(', ');
-    // Never leave an incomplete Stop set when there is no complete previous baseline.
-    await cleanupPublishedOutput(outputDir);
-    throw new AggregateError(
-      failures.map((failure) => failure.error),
-      `First-ever Stops build failed for Operator(s): ${names}`,
-    );
   }
 
   return { firstRun, seeded, operators };
