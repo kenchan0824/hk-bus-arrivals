@@ -18,13 +18,13 @@ The lock serialises concurrent Operator updates without lost updates. If a proce
 
 **Blocked by:** 02 KMB Stop crawl, 03 Citybus Stop crawl, 04 NLB Stop crawl, 05 GMB Stop crawl
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] One pipeline command runs the four independent Operator processes and writes `stops-KMB.json`, `stops-CTB.json`, `stops-NLB.json`, `stops-GMB.json` and `stops-meta.json`.
-- [ ] Build seeding fetches the current production deployment's published Stop files and meta when one exists, and tolerates no production deployment on the first-ever build.
-- [ ] Matched candidate hash discards the temporary file, leaves `updated_at` unchanged, does not write meta, and unlocks meta.
-- [ ] Unmatched candidate hash atomically renames the Stop file into place, replaces only that Operator's meta entry, atomically overwrites meta, and unlocks meta.
-- [ ] Parallel updates to different Operator meta entries do not lose updates.
-- [ ] A failed Operator process leaves its previous Stop file and meta entry untouched while other Operators refresh; temporary files are cleaned up and the lock is released in matched, unmatched and failure branches.
-- [ ] On a first-ever build with no previous files, any Operator failure fails the build.
-- [ ] SHA-1 in meta matches the exact per-Operator file bytes and `stops_count` matches that file's Stops array length.
+- [x] One pipeline command runs the four independent Operator processes and writes `stops-KMB.json`, `stops-CTB.json`, `stops-NLB.json`, `stops-GMB.json` and `stops-meta.json`.
+- [x] Build seeding fetches the current production deployment's published Stop files and meta when one exists, and tolerates no production deployment on the first-ever build.
+- [x] Matched candidate hash discards the temporary file, leaves `updated_at` unchanged, does not write meta, and unlocks meta.
+- [x] Unmatched candidate hash atomically renames the Stop file into place, replaces only that Operator's meta entry, atomically overwrites meta, and unlocks meta.
+- [x] Parallel updates to different Operator meta entries do not lose updates.
+- [x] A failed Operator process leaves its previous Stop file and meta entry untouched while other Operators refresh; temporary files are cleaned up and the lock is released in matched, unmatched and failure branches.
+- [x] On a first-ever build with no previous files, any Operator failure fails the build.
+- [x] SHA-1 in meta matches the exact per-Operator file bytes and `stops_count` matches that file's Stops array length.
