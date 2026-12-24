@@ -1,0 +1,19 @@
+{
+  "type": "Route",
+  "version": "1.0",
+  "generated_timestamp": "2026-12-24T01:24:26+08:00",
+  "data": [
+    {
+      "route_id": 2006408,
+      "region": "HKI",
+      "route_code": "1",
+      "description_tc": "正常班次",
+      "description_sc": "正常班次",
+      "description_en": "Normal Departure",
+      "directions": [
+        { "route_seq": 1, "orig_tc": "中環", "orig_sc": "中环", "orig_en": "Central", "dest_tc": "跑馬地", "dest_sc": "跑马地", "dest_en": "Happy Valley" },
+        { "route_seq": 2, "orig_tc": "跑馬地", "orig_sc": "跑马地", "orig_en": "Happy Valley", "dest_tc": "中環", "dest_sc": "中环", "dest_en": "Central" }
+      ]
+    }
+  ]
+}

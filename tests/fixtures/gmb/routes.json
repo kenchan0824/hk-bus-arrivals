@@ -1,0 +1,13 @@
+{
+  "type": "Routes-All",
+  "version": "1.0",
+  "generated_timestamp": "2026-12-24T01:24:26+08:00",
+  "data": {
+    "routes": {
+      "HKI": ["10", "1"],
+      "KLN": ["1"],
+      "NT": ["101"]
+    },
+    "data_timestamp": "2026-12-24T01:20:00+08:00"
+  }
+}

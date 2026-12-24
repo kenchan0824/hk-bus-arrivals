@@ -1,0 +1,18 @@
+{
+  "type": "Route",
+  "version": "1.0",
+  "generated_timestamp": "2026-12-24T01:24:26+08:00",
+  "data": [
+    {
+      "route_id": 2006410,
+      "region": "HKI",
+      "route_code": "10",
+      "description_tc": "正常班次",
+      "description_sc": "正常班次",
+      "description_en": "Normal Departure",
+      "directions": [
+        { "route_seq": 1, "orig_tc": "銅鑼灣", "orig_sc": "铜锣湾", "orig_en": "Causeway Bay", "dest_tc": "堅尼地城", "dest_sc": "坚尼地城", "dest_en": "Kennedy Town" }
+      ]
+    }
+  ]
+}
