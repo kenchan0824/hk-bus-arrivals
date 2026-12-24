@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { crawlGmbStops } from '../src/operators/gmb';
 import type { FetchLike } from '../src/shared';
 import { HttpError } from '../src/shared/http';
-import { StopValidationError, validateStop, type Stop } from '../src/shared/stop';
+import { validateStop, type Stop } from '../src/shared/stop';
 
 const BASE_URL = 'https://data.etagmb.gov.hk';
 const ROUTE_LIST_URL = `${BASE_URL}/route`;
@@ -364,7 +364,7 @@ describe('crawlGmbStops', () => {
     expect(calls).toBe(0);
   });
 
-  it('fails when route-stop names and CSDI coordinates cannot be joined', async () => {
+  it('skips route-stop names that have no CSDI coordinates while publishing joinable stops', async () => {
     const baseFetch = createFixtureFetch();
     const fetchImpl: FetchLike = async (url, init) => {
       if (url === CSDI_URL) {
@@ -379,8 +379,18 @@ describe('crawlGmbStops', () => {
       return baseFetch(url, init);
     };
 
-    await expect(
-      crawlGmbStops({ httpOptions: { fetch: fetchImpl, sleep: async () => {} } }),
-    ).rejects.toThrow(StopValidationError);
+    const output = await crawlGmbStops({
+      httpOptions: { fetch: fetchImpl, sleep: async () => {} },
+    });
+    const document = JSON.parse(output) as { stops: Stop[] };
+
+    expect(document.stops.map((stop) => stop.stop_id)).toEqual([
+      '20000004',
+      '20000005',
+      '20002655',
+    ]);
+    for (const stop of document.stops) {
+      expect(() => validateStop(stop)).not.toThrow();
+    }
   });
 });

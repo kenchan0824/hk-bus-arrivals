@@ -1,5 +1,4 @@
 import {
-  StopValidationError,
   compareCodeUnits,
   compareIdentifiers,
   createHttpClient,
@@ -286,31 +285,28 @@ export async function crawlGmbStops(options: CrawlOptions = {}): Promise<string>
 
   const stopIds = Array.from(new Set([...namesById.keys(), ...geoStopIds])).sort(compareCodeUnits);
 
-  const stops: Stop[] = stopIds.map((stopId) => {
+  // A Stop is only publishable when both sources join: CSDI supplies its
+  // coordinates and route-stop responses supply its trilingual names. A new
+  // route can appear on route-stop before the CSDI snapshot catches up, so
+  // unjoined records are skipped rather than failing the whole GMB crawl.
+  const stops: Stop[] = [];
+  for (const stopId of stopIds) {
     const coordinates = coordinatesById.get(stopId);
-    if (coordinates === undefined) {
-      throw new StopValidationError([
-        `Stop ${stopId} has route-stop names but no CSDI STOP_GMB coordinates`,
-      ]);
-    }
-
     const names = namesById.get(stopId);
-    if (names === undefined) {
-      throw new StopValidationError([
-        `Stop ${stopId} has CSDI STOP_GMB coordinates but no route-stop names`,
-      ]);
-    }
+    if (coordinates === undefined || names === undefined) continue;
 
-    return normalizeStop({
-      operator: 'GMB',
-      stop_id: stopId,
-      name_tc: names.name_tc,
-      name_sc: names.name_sc,
-      name_en: names.name_en,
-      lat: coordinates.lat,
-      lon: coordinates.lon,
-    });
-  });
+    stops.push(
+      normalizeStop({
+        operator: 'GMB',
+        stop_id: stopId,
+        name_tc: names.name_tc,
+        name_sc: names.name_sc,
+        name_en: names.name_en,
+        lat: coordinates.lat,
+        lon: coordinates.lon,
+      }),
+    );
+  }
 
   return serializeStopsDocument('GMB', stops);
 }
