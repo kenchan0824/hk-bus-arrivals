@@ -1,0 +1,11 @@
+{
+  "type": "Route-Stop",
+  "version": "1.0",
+  "generated_timestamp": "2026-12-24T01:24:26+08:00",
+  "data": {
+    "route_stops": [
+      { "stop_seq": 1, "stop_id": 20002655, "name_tc": "銅鑼灣利園山道 2", "name_sc": "铜锣湾利园山道 2", "name_en": "Causeway Bay Lee Garden Road 2" }
+    ],
+    "data_timestamp": "2026-12-24T01:20:00+08:00"
+  }
+}

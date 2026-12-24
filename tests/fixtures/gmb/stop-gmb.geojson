@@ -1,0 +1,26 @@
+{
+  "type": "FeatureCollection",
+  "name": "STOP_GMB",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [114.0222, 22.4445] },
+      "properties": { "OBJECTID": 4, "STOP_ID": 20000005, "LAST_UPDATE_DATE": "01/12/2026" }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [114.1747, 22.2783] },
+      "properties": { "OBJECTID": 1, "STOP_ID": 20002655, "LAST_UPDATE_DATE": "01/12/2026" }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [114.1, 22.3] },
+      "properties": { "OBJECTID": 3, "STOP_ID": 20000004, "LAST_UPDATE_DATE": "01/12/2026" }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [114.1694, 22.3193] },
+      "properties": { "OBJECTID": 2, "STOP_ID": 20000003, "LAST_UPDATE_DATE": "01/12/2026" }
+    }
+  ]
+}

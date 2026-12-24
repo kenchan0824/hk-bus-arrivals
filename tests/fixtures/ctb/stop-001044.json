@@ -1,0 +1,14 @@
+{
+  "type": "Stop",
+  "version": "2.0",
+  "generated_timestamp": "2026-12-24T11:18:41+08:00",
+  "data": {
+    "stop": "001044",
+    "name_tc": "林士街, 德輔道中",
+    "name_en": "Rumsey Street, Des Voeux Road Central",
+    "lat": "22.286050072091",
+    "long": "114.15372775053",
+    "name_sc": "林士街, 德辅道中",
+    "data_timestamp": "2026-12-24T05:00:03+08:00"
+  }
+}

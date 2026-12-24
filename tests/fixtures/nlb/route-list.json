@@ -1,0 +1,22 @@
+{
+  "routes": [
+    {
+      "routeId": 2,
+      "routeNo": "1",
+      "routeName_c": "大澳 > 梅窩碼頭",
+      "routeName_s": "大澳 > 梅窝码头",
+      "routeName_e": "Tai O > Mui Wo Ferry Pier",
+      "overnightRoute": 0,
+      "specialRoute": 0
+    },
+    {
+      "routeId": 1,
+      "routeNo": "1",
+      "routeName_c": "梅窩碼頭 > 大澳",
+      "routeName_s": "梅窝码头 > 大澳",
+      "routeName_e": "Mui Wo Ferry Pier > Tai O",
+      "overnightRoute": 0,
+      "specialRoute": 0
+    }
+  ]
+}

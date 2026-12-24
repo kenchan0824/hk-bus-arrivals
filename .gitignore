@@ -1,0 +1,10 @@
+node_modules/
+coverage/
+dist/
+
+# Generated at build time; never committed.
+stops-KMB.json
+stops-CTB.json
+stops-NLB.json
+stops-GMB.json
+stops-meta.json
