@@ -143,13 +143,19 @@ export function summarizeStopsDocument(
   };
 }
 
-export function temporaryFilePath(outputDir: string, filename: string): string {
-  return join(outputDir, `${filename}.tmp-${process.pid}-${randomUUID()}`);
+/** Builds a temporary sibling path next to `targetPath`. */
+export function temporaryPathFor(targetPath: string): string {
+  return `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
+}
+
+/** Builds a backup sibling path next to `targetPath`. */
+export function backupPathFor(targetPath: string): string {
+  return `${targetPath}.bak-${process.pid}-${randomUUID()}`;
 }
 
 /** Writes text to a temp file next to `targetPath`, then atomically renames it. */
 export async function atomicWriteText(targetPath: string, text: string): Promise<void> {
-  const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
+  const tempPath = temporaryPathFor(targetPath);
   try {
     await writeFile(tempPath, text, 'utf8');
     await rename(tempPath, targetPath);

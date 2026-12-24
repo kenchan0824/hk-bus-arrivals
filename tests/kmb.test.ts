@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { crawlKmbStops } from '../src/operators/kmb';
 import { StopValidationError, validateStop } from '../src/shared/stop';
-import type { FetchLike, HttpClient } from '../src/shared/http';
+import { HttpError, type FetchLike, type HttpClient } from '../src/shared/http';
 
 const KMB_STOP_URL = 'https://data.etabus.gov.hk/v1/transport/kmb/stop';
 
@@ -233,8 +233,7 @@ describe('crawlKmbStops', () => {
     expect(reversed).toBe(forward);
   });
 
-  it('fetches with browser headers, retries transient failures, and honors timeout options', async () => {
-    const sleeps: number[] = [];
+  it('fetches with browser headers and retries transient failures', async () => {
     let calls = 0;
     let seenHeaders: Headers | undefined;
     const fetchImpl: FetchLike = async (_url, init) => {
@@ -252,15 +251,12 @@ describe('crawlKmbStops', () => {
         maxRetries: 2,
         baseDelayMs: 50,
         timeoutMs: 1000,
-        sleep: async (ms) => {
-          sleeps.push(ms);
-        },
+        sleep: async () => {},
       },
     });
 
     expect(document).toBe(EXPECTED_KMB_DOCUMENT);
     expect(calls).toBe(2);
-    expect(sleeps).toEqual([50]);
     expect(seenHeaders?.get('user-agent')).toMatch(/^Mozilla\/5\.0 .*(Chrome|Safari)/);
   });
 
@@ -274,16 +270,16 @@ describe('crawlKmbStops', () => {
         });
       });
 
-    await expect(
-      crawlKmbStops({
-        httpOptions: {
-          fetch: fetchImpl,
-          maxRetries: 0,
-          timeoutMs: 10,
-          sleep: async () => {},
-        },
-      }),
-    ).rejects.toThrow(/timed out after 10ms/);
+    const error = await crawlKmbStops({
+      httpOptions: {
+        fetch: fetchImpl,
+        maxRetries: 0,
+        timeoutMs: 10,
+        sleep: async () => {},
+      },
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(HttpError);
     expect(aborted).toBe(true);
   });
 

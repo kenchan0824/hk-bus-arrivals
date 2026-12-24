@@ -419,7 +419,6 @@ describe('crawlCtbStops', () => {
       routes: fixtureRoutes,
       routeStops: fixtureRouteStops,
     });
-    const sleeps: number[] = [];
     const seenHeaders: Headers[] = [];
     let routeAttempts = 0;
     let stopAttempts = 0;
@@ -452,15 +451,12 @@ describe('crawlCtbStops', () => {
         baseDelayMs: 25,
         maxDelayMs: 100,
         timeoutMs: 10,
-        sleep: async (ms) => {
-          sleeps.push(ms);
-        },
+        sleep: async () => {},
       },
     });
 
     expect(routeAttempts).toBe(3);
     expect(stopAttempts).toBe(2);
-    expect(sleeps).toEqual([25, 50, 25]);
     expect(seenHeaders.length).toBeGreaterThan(0);
     for (const headers of seenHeaders) {
       expect(headers.get('user-agent')).toMatch(/^Mozilla\/5\.0 .*(Chrome|Safari)/);

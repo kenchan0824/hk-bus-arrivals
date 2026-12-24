@@ -1,4 +1,5 @@
 import {
+  compareCodeUnits,
   createHttpClient,
   normalizeStop,
   runWorkerPool,
@@ -48,12 +49,6 @@ interface RawStopRecord {
   lon: number;
 }
 
-function compareCodeUnits(left: string, right: string): number {
-  if (left < right) return -1;
-  if (left > right) return 1;
-  return 0;
-}
-
 function rawId(value: string | number | null | undefined): string | undefined {
   if (typeof value === 'number') {
     return String(value);
@@ -73,51 +68,6 @@ function parseCoordinate(value: string | number | null | undefined): number {
     return Number(value);
   }
   return Number.NaN;
-}
-
-function hasText(value: string | null | undefined): value is string {
-  return typeof value === 'string' && value.trim() !== '';
-}
-
-/**
- * Merges raw per-Stop records for the same stop id deterministically:
- * the first non-blank value for each field wins, and blanks are filled from
- * later records; coordinates come from the first finite pair.
- */
-function mergeRawStops(records: readonly RawStopRecord[]): RawStopRecord {
-  const first = records[0];
-  if (first === undefined) {
-    throw new Error('cannot merge an empty list of Stop records');
-  }
-
-  const merged: RawStopRecord = {
-    stopId: first.stopId,
-    name_tc: first.name_tc,
-    name_sc: first.name_sc,
-    name_en: first.name_en,
-    lat: first.lat,
-    lon: first.lon,
-  };
-
-  for (const record of records.slice(1)) {
-    if (!hasText(merged.name_tc) && hasText(record.name_tc)) {
-      merged.name_tc = record.name_tc;
-    }
-    if (!hasText(merged.name_sc) && hasText(record.name_sc)) {
-      merged.name_sc = record.name_sc;
-    }
-    if (!hasText(merged.name_en) && hasText(record.name_en)) {
-      merged.name_en = record.name_en;
-    }
-    if (!Number.isFinite(merged.lat) || !Number.isFinite(merged.lon)) {
-      if (Number.isFinite(record.lat) && Number.isFinite(record.lon)) {
-        merged.lat = record.lat;
-        merged.lon = record.lon;
-      }
-    }
-  }
-
-  return merged;
 }
 
 async function fetchRouteStopIds(
@@ -195,33 +145,23 @@ export async function crawlCtbStops(options: CrawlOptions = {}): Promise<string>
   const fetchedRecords = await runWorkerPool(stopIds, concurrency, (stopId) =>
     fetchStopRecord(http, stopId),
   );
-
-  const recordsByStop = new Map<string, RawStopRecord[]>();
-  for (const record of fetchedRecords) {
-    const existing = recordsByStop.get(record.stopId);
-    if (existing === undefined) {
-      recordsByStop.set(record.stopId, [record]);
-    } else {
-      existing.push(record);
-    }
-  }
+  const recordsByStop = new Map(fetchedRecords.map((record) => [record.stopId, record]));
 
   const stops: Stop[] = [];
   for (const stopId of stopIds) {
-    const rawRecords = recordsByStop.get(stopId);
-    if (rawRecords === undefined) {
+    const record = recordsByStop.get(stopId);
+    if (record === undefined) {
       continue;
     }
-    const merged = mergeRawStops(rawRecords);
     stops.push(
       normalizeStop({
         operator: 'CTB',
-        stop_id: merged.stopId,
-        name_tc: merged.name_tc,
-        name_sc: merged.name_sc,
-        name_en: merged.name_en,
-        lat: merged.lat,
-        lon: merged.lon,
+        stop_id: record.stopId,
+        name_tc: record.name_tc,
+        name_sc: record.name_sc,
+        name_en: record.name_en,
+        lat: record.lat,
+        lon: record.lon,
       }),
     );
   }

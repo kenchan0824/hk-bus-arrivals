@@ -1,5 +1,7 @@
 import {
   StopValidationError,
+  compareCodeUnits,
+  compareIdentifiers,
   createHttpClient,
   normalizeStop,
   runWorkerPool,
@@ -89,23 +91,6 @@ interface Coordinates {
   lon: number;
 }
 
-function compareCodeUnits(left: string, right: string): number {
-  if (left < right) return -1;
-  if (left > right) return 1;
-  return 0;
-}
-
-function compareIdentifier(left: string, right: string): number {
-  if (/^\d+$/.test(left) && /^\d+$/.test(right)) {
-    const leftNumber = Number(left);
-    const rightNumber = Number(right);
-    if (Number.isSafeInteger(leftNumber) && Number.isSafeInteger(rightNumber)) {
-      return leftNumber - rightNumber;
-    }
-  }
-  return compareCodeUnits(left, right);
-}
-
 function isNonBlankString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
@@ -176,8 +161,8 @@ function parseRouteStopRequests(response: RouteDetailResponse): RouteStopRequest
 
   requests.sort(
     (left, right) =>
-      compareIdentifier(left.routeId, right.routeId) ||
-      compareIdentifier(left.routeSeq, right.routeSeq),
+      compareIdentifiers(left.routeId, right.routeId) ||
+      compareIdentifiers(left.routeSeq, right.routeSeq),
   );
   return requests;
 }

@@ -32,7 +32,7 @@ interface MergedKmbStop {
   name_sc?: string;
   name_en?: string;
   lat?: number;
-  long?: number;
+  lon?: number;
 }
 
 function nonBlankString(value: unknown): string | undefined {
@@ -84,12 +84,12 @@ function mergeRecords(rawData: readonly unknown[]): MergedKmbStop[] {
     merged.name_sc ??= nonBlankString(record.name_sc);
     merged.name_en ??= nonBlankString(record.name_en);
     const lat = coordinateValue(record.lat);
-    const long = coordinateValue(record.long);
+    const lon = coordinateValue(record.long);
     if (merged.lat === undefined && lat !== undefined) {
       merged.lat = lat;
     }
-    if (merged.long === undefined && long !== undefined) {
-      merged.long = long;
+    if (merged.lon === undefined && lon !== undefined) {
+      merged.lon = lon;
     }
   }
 
@@ -97,12 +97,12 @@ function mergeRecords(rawData: readonly unknown[]): MergedKmbStop[] {
 }
 
 function toStop(merged: MergedKmbStop): Stop {
-  const { stop_id, lat, long } = merged;
+  const { stop_id, lat, lon } = merged;
   if (lat === undefined || !Number.isFinite(lat)) {
     throw new StopValidationError([`Stop ${stop_id} has invalid lat`]);
   }
-  if (long === undefined || !Number.isFinite(long)) {
-    throw new StopValidationError([`Stop ${stop_id} has invalid long`]);
+  if (lon === undefined || !Number.isFinite(lon)) {
+    throw new StopValidationError([`Stop ${stop_id} has invalid lon`]);
   }
 
   return normalizeStop({
@@ -112,7 +112,7 @@ function toStop(merged: MergedKmbStop): Stop {
     name_sc: merged.name_sc,
     name_en: merged.name_en,
     lat,
-    lon: long,
+    lon,
   });
 }
 

@@ -92,8 +92,5 @@ export async function runStopsPipelineCli(
   }
 }
 
-// This module is the pipeline command entry point (run via `npm run pipeline`).
-runStopsPipelineCli().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
-});
+// This module is a CLI library; the executable entry point lives in cli-entry.ts.
+
