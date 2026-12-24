@@ -6,13 +6,13 @@ It emits the validated GMB Stop document that becomes `stops-GMB.json`. Recorded
 
 **Blocked by:** 01 Shared crawl modules
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Recorded GMB/CSDI fixtures yield the expected normalized Stops, each with a precision-7 `geohash` matching its coordinates.
-- [ ] CSDI `STOP_GMB` GeoJSON supplies coordinates and `/route-stop/{route_id}/{route_seq}` supplies names, joined keyed by Stop ID.
-- [ ] Fetching uses the shared bounded worker pool with a configurable thread count and produces deterministic output under parallel workers.
-- [ ] Duplicate Stop IDs within GMB are merged.
-- [ ] Retries/backoff, timeouts and a browser-like User-Agent are exercised through the shared HTTP helper.
-- [ ] Output validates against the shared Stop schema and serializes deterministically as the `stops-GMB.json` document.
-- [ ] Tests run offline at the build-time crawler seam with no live API calls.
-- [ ] No meta handling or publication logic is included.
+- [x] Recorded GMB/CSDI fixtures yield the expected normalized Stops, each with a precision-7 `geohash` matching its coordinates.
+- [x] CSDI `STOP_GMB` GeoJSON supplies coordinates and `/route-stop/{route_id}/{route_seq}` supplies names, joined keyed by Stop ID.
+- [x] Fetching uses the shared bounded worker pool with a configurable thread count and produces deterministic output under parallel workers.
+- [x] Duplicate Stop IDs within GMB are merged.
+- [x] Retries/backoff, timeouts and a browser-like User-Agent are exercised through the shared HTTP helper.
+- [x] Output validates against the shared Stop schema and serializes deterministically as the `stops-GMB.json` document.
+- [x] Tests run offline at the build-time crawler seam with no live API calls.
+- [x] No meta handling or publication logic is included.

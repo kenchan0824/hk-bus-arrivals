@@ -1,0 +1,11 @@
+{
+  "type": "Route-Stop",
+  "version": "1.0",
+  "generated_timestamp": "2026-12-24T01:24:26+08:00",
+  "data": {
+    "route_stops": [
+      { "stop_seq": 1, "stop_id": 20000004, "name_tc": "", "name_sc": "旺角", "name_en": "Mong Kok" }
+    ],
+    "data_timestamp": "2026-12-24T01:20:00+08:00"
+  }
+}

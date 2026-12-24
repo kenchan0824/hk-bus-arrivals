@@ -1,0 +1,12 @@
+{
+  "type": "Route-Stop",
+  "version": "1.0",
+  "generated_timestamp": "2026-12-24T01:24:26+08:00",
+  "data": {
+    "route_stops": [
+      { "stop_seq": 1, "stop_id": 20000004, "name_tc": "旺角 (NT)", "name_sc": "旺角 NT", "name_en": "Mong Kok NT" },
+      { "stop_seq": 2, "stop_id": 20000005, "name_tc": "大埔", "name_sc": "大埔", "name_en": "Tai Po" }
+    ],
+    "data_timestamp": "2026-12-24T01:20:00+08:00"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "type": "Route",
+  "version": "1.0",
+  "generated_timestamp": "2026-12-24T01:24:26+08:00",
+  "data": [
+    {
+      "route_id": 2000001,
+      "region": "KLN",
+      "route_code": "1",
+      "description_tc": "正常班次",
+      "description_sc": "正常班次",
+      "description_en": "Normal Departure",
+      "directions": [
+        { "route_seq": 1, "orig_tc": "旺角", "orig_sc": "旺角", "orig_en": "Mong Kok", "dest_tc": "尖沙咀", "dest_sc": "尖沙咀", "dest_en": "Tsim Sha Tsui" },
+        { "route_seq": 2, "orig_tc": "尖沙咀", "orig_sc": "尖沙咀", "orig_en": "Tsim Sha Tsui", "dest_tc": "旺角", "dest_sc": "旺角", "dest_en": "Mong Kok" }
+      ]
+    }
+  ]
+}
