@@ -6,13 +6,13 @@ It emits the validated Citybus Stop document that becomes `stops-CTB.json`. Reco
 
 **Blocked by:** 01 Shared crawl modules
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Recorded Citybus fixtures yield the expected normalized Stops, each with a precision-7 `geohash` matching its coordinates.
-- [ ] Unique Stop IDs are discovered from route and route-stop responses, then names and coordinates come from the per-Stop endpoint.
-- [ ] Fetching uses the shared bounded worker pool with a configurable thread count and produces deterministic output under parallel workers.
-- [ ] Duplicate Stop IDs within Citybus are merged.
-- [ ] Retries/backoff, timeouts and a browser-like User-Agent are exercised through the shared HTTP helper.
-- [ ] Output validates against the shared Stop schema and serializes deterministically as the `stops-CTB.json` document.
-- [ ] Tests run offline at the build-time crawler seam with no live API calls.
-- [ ] No meta handling or publication logic is included.
+- [x] Recorded Citybus fixtures yield the expected normalized Stops, each with a precision-7 `geohash` matching its coordinates.
+- [x] Unique Stop IDs are discovered from route and route-stop responses, then names and coordinates come from the per-Stop endpoint.
+- [x] Fetching uses the shared bounded worker pool with a configurable thread count and produces deterministic output under parallel workers.
+- [x] Duplicate Stop IDs within Citybus are merged.
+- [x] Retries/backoff, timeouts and a browser-like User-Agent are exercised through the shared HTTP helper.
+- [x] Output validates against the shared Stop schema and serializes deterministically as the `stops-CTB.json` document.
+- [x] Tests run offline at the build-time crawler seam with no live API calls.
+- [x] No meta handling or publication logic is included.
