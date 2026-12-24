@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { crawlCtbStops } from '../src/operators/ctb';
 import { STOP_JSON_SCHEMA, validateStop, type Stop } from '../src/shared/stop';
@@ -5,6 +6,10 @@ import { createHttpClient, type FetchLike } from '../src/shared/http';
 import Ajv from 'ajv';
 
 const BASE = 'https://rt.data.gov.hk/v2/transport/citybus';
+
+function ctbFixture(name: string): string {
+  return readFileSync(new URL(`./fixtures/ctb/${name}`, import.meta.url), 'utf8');
+}
 
 interface RawRoute {
   co: string;
@@ -240,6 +245,70 @@ describe('crawlCtbStops', () => {
       '002737',
       '002999',
     ]);
+  });
+
+  it('processes recorded raw Citybus snapshots into stops-CTB.json', async () => {
+    const requested: string[] = [];
+    const escapedBase = BASE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const fetchImpl: FetchLike = async (url) => {
+      requested.push(url);
+      if (url === `${BASE}/route/CTB`) {
+        return new Response(ctbFixture('route-list.json'), { status: 200 });
+      }
+      const routeStopMatch = new RegExp(
+        `^${escapedBase}/route-stop/CTB/1/(inbound|outbound)$`,
+      ).exec(url);
+      if (routeStopMatch) {
+        return new Response(ctbFixture(`route-stop-1-${routeStopMatch[1]}.json`), {
+          status: 200,
+        });
+      }
+      const stopMatch = new RegExp(`^${escapedBase}/stop/([^/]+)$`).exec(url);
+      if (stopMatch) {
+        return new Response(ctbFixture(`stop-${stopMatch[1]}.json`), { status: 200 });
+      }
+      return new Response('missing', { status: 404, statusText: 'Not Found' });
+    };
+
+    const output = await crawlCtbStops({
+      concurrency: 2,
+      httpOptions: { fetch: fetchImpl, sleep: async () => {} },
+    });
+
+    const document = JSON.parse(output) as {
+      schema_version: number;
+      operator: string;
+      stops: Stop[];
+    };
+    expect(document.operator).toBe('CTB');
+    expect(document.stops.map((stop) => stop.stop_id)).toEqual([
+      '001027',
+      '001044',
+      '002402',
+      '002403',
+    ]);
+    const byId = new Map(document.stops.map((stop) => [stop.stop_id, stop]));
+    expect(byId.get('001027')).toMatchObject({
+      name_tc: '中環 (港澳碼頭)',
+      name_sc: '中环 (港澳码头)',
+      name_en: 'Central (Macao Ferry)',
+      lat: Number('22.288274152091'),
+      lon: Number('114.15042248053'),
+    });
+    expect(byId.get('002403')).toMatchObject({
+      name_tc: '跑馬地 (上)',
+      name_sc: '跑马地 (上)',
+      name_en: 'Happy Valley (Upper)',
+      lat: Number('22.264400182091'),
+      lon: Number('114.18864188053'),
+    });
+    for (const stop of document.stops) {
+      expect(() => validateStop(stop)).not.toThrow();
+      expect(stop.geohash).toHaveLength(7);
+    }
+    expect(requested).toContain(`${BASE}/stop/002403`);
+    expect(requested).toContain(`${BASE}/route-stop/CTB/1/inbound`);
+    expect(requested).toContain(`${BASE}/route-stop/CTB/1/outbound`);
   });
 
   it('discovers unique stop ids from route and route-stop responses and fetches each stop once', async () => {

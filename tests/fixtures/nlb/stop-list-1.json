@@ -1,0 +1,32 @@
+{
+  "stops": [
+    {
+      "stopId": 1,
+      "stopName_c": "梅窩碼頭",
+      "stopName_s": "梅窝码头",
+      "stopName_e": "Mui Wo Ferry Pier",
+      "stopLocation_c": "梅窩碼頭",
+      "stopLocation_s": "梅窝码头",
+      "stopLocation_e": "Mui Wo Ferry Pier",
+      "latitude": "22.26466400",
+      "longitude": "114.00155400",
+      "fare": "12.7",
+      "fareHoliday": "21.4",
+      "someDepartureObserveOnly": 0
+    },
+    {
+      "stopId": 2,
+      "stopName_c": "梅窩熟食市場",
+      "stopName_s": "梅窝熟食市场",
+      "stopName_e": "Mui Wo Cooked Food Market",
+      "stopLocation_c": "銀礦灣道",
+      "stopLocation_s": "银矿湾道",
+      "stopLocation_e": "Ngan Kwong Wan Road",
+      "latitude": "22.26614300",
+      "longitude": "114.00004900",
+      "fare": "12.7",
+      "fareHoliday": "21.4",
+      "someDepartureObserveOnly": 1
+    }
+  ]
+}

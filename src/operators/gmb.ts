@@ -183,13 +183,11 @@ function parseRouteStopRequests(response: RouteDetailResponse): RouteStopRequest
 }
 
 function collectNames(
-  requests: readonly RouteStopRequest[],
   results: readonly (readonly RouteStopEntry[])[],
 ): Map<string, MergedNames> {
   const namesById = new Map<string, MergedNames>();
 
-  for (let index = 0; index < requests.length; index += 1) {
-    const records = results[index] ?? [];
+  for (const records of results) {
     for (const record of records) {
       if (record === null || typeof record !== 'object') continue;
       const stopId = asId(record.stop_id);
@@ -296,7 +294,7 @@ export async function crawlGmbStops(options: CrawlOptions = {}): Promise<string>
     return rawStops as RouteStopEntry[];
   });
 
-  const namesById = collectNames(routeStopRequests, routeStopResults);
+  const namesById = collectNames(routeStopResults);
 
   const geoJson = await http.getJson<GeoJsonResponse>(CSDI_URL);
   const { geoStopIds, coordinatesById } = collectCoordinates(geoJson);

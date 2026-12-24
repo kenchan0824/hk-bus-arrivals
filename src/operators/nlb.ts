@@ -1,11 +1,12 @@
 import {
   createHttpClient,
+  normalizeStop,
+  runWorkerPool,
+  serializeStopsDocument,
   type HttpClient,
   type HttpClientOptions,
-} from '../shared/http';
-import { serializeStopsDocument } from '../shared/serialization';
-import { normalizeStop, type Stop } from '../shared/stop';
-import { runWorkerPool } from '../shared/worker-pool';
+  type Stop,
+} from '../shared';
 
 const ROUTE_LIST_URL = 'https://rt.data.gov.hk/v2/transport/nlb/route.php?action=list';
 const STOP_LIST_BASE_URL = 'https://rt.data.gov.hk/v2/transport/nlb/stop.php';
@@ -20,15 +21,6 @@ export interface CrawlOptions {
 }
 
 interface RawStop {
-  stop_id: string;
-  name_tc: unknown;
-  name_sc: unknown;
-  name_en: unknown;
-  lat: number;
-  lon: number;
-}
-
-interface MergedStop {
   stop_id: string;
   name_tc: unknown;
   name_sc: unknown;
@@ -124,8 +116,8 @@ function parseStopList(response: unknown, routeId: string): RawStop[] {
   return response.stops.map((stop) => parseStop(stop, routeId));
 }
 
-function mergeStops(records: readonly RawStop[]): MergedStop[] {
-  const merged = new Map<string, MergedStop>();
+function mergeStops(records: readonly RawStop[]): RawStop[] {
+  const merged = new Map<string, RawStop>();
 
   for (const record of records) {
     const existing = merged.get(record.stop_id);

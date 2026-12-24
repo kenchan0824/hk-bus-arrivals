@@ -13,8 +13,6 @@ export interface CrawlOptions {
   http?: HttpClient;
   /** Used to build the shared HTTP client when `http` is absent. */
   httpOptions?: HttpClientOptions;
-  /** Unused for KMB (single bulk request); accepted for operator-module consistency. */
-  concurrency?: number;
 }
 
 const KMB_STOP_URL = 'https://data.etabus.gov.hk/v1/transport/kmb/stop';
@@ -53,11 +51,12 @@ function stopIdValue(value: unknown): string | undefined {
 }
 
 function coordinateValue(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined;
   }
   if (typeof value === 'string' && value.trim() !== '') {
-    return Number(value);
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
   }
   return undefined;
 }
@@ -84,8 +83,14 @@ function mergeRecords(rawData: readonly unknown[]): MergedKmbStop[] {
     merged.name_tc ??= nonBlankString(record.name_tc);
     merged.name_sc ??= nonBlankString(record.name_sc);
     merged.name_en ??= nonBlankString(record.name_en);
-    merged.lat ??= coordinateValue(record.lat);
-    merged.long ??= coordinateValue(record.long);
+    const lat = coordinateValue(record.lat);
+    const long = coordinateValue(record.long);
+    if (merged.lat === undefined && lat !== undefined) {
+      merged.lat = lat;
+    }
+    if (merged.long === undefined && long !== undefined) {
+      merged.long = long;
+    }
   }
 
   return [...byStopId.values()];

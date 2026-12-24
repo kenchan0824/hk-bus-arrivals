@@ -1,9 +1,14 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { crawlKmbStops } from '../src/operators/kmb';
-import { StopValidationError } from '../src/shared/stop';
+import { StopValidationError, validateStop } from '../src/shared/stop';
 import type { FetchLike, HttpClient } from '../src/shared/http';
 
 const KMB_STOP_URL = 'https://data.etabus.gov.hk/v1/transport/kmb/stop';
+
+function kmbFixture(name: string): string {
+  return readFileSync(new URL(`./fixtures/kmb/${name}`, import.meta.url), 'utf8');
+}
 
 interface RawKmbStop {
   stop?: string;
@@ -123,7 +128,57 @@ function jsonResponse(body: string, status = 200): Response {
 }
 
 describe('crawlKmbStops', () => {
-  it('normalizes recorded KMB records, merges duplicate IDs, and serializes stops-KMB.json', async () => {
+  it('normalizes a recorded raw KMB /stop snapshot into stops-KMB.json', async () => {
+    const rawSnapshot = kmbFixture('stop.json');
+    const fetchImpl: FetchLike = async () => jsonResponse(rawSnapshot);
+
+    const document = await crawlKmbStops({
+      httpOptions: { fetch: fetchImpl, sleep: async () => {} },
+    });
+
+    const parsed = JSON.parse(document) as {
+      operator: string;
+      stops: Array<{
+        operator: string;
+        stop_id: string;
+        name_tc: string;
+        name_sc: string;
+        name_en: string;
+        lat: number;
+        lon: number;
+        geohash: string;
+      }>;
+    };
+    expect(parsed.operator).toBe('KMB');
+    expect(parsed.stops.map((stop) => stop.stop_id)).toEqual([
+      '18492910339410B1',
+      '9ED7E93749ABAE67',
+    ]);
+    expect(parsed.stops[0]).toMatchObject({
+      operator: 'KMB',
+      stop_id: '18492910339410B1',
+      name_tc: '竹園邨總站',
+      name_sc: '竹园邨总站',
+      name_en: 'CHUK YUEN ESTATE BUS TERMINUS',
+      lat: 22.345415,
+      lon: 114.19264,
+    });
+    expect(parsed.stops[1]).toMatchObject({
+      operator: 'KMB',
+      stop_id: '9ED7E93749ABAE67',
+      name_tc: '竹園南邨榮園樓',
+      name_sc: '竹园南邨荣园楼',
+      name_en: 'WING YUEN HOUSE, CHUK YUEN SOUTH ESTATE',
+      lat: 22.345076,
+      lon: 114.190023,
+    });
+    for (const stop of parsed.stops) {
+      expect(() => validateStop(stop)).not.toThrow();
+      expect(stop.geohash).toHaveLength(7);
+    }
+  });
+
+  it('normalizes KMB records with duplicates and language fallback, and serializes stops-KMB.json', async () => {
     const http: HttpClient = {
       async getText() {
         return makeKmbPayload(RAW_KMB_STOPS);
@@ -230,6 +285,51 @@ describe('crawlKmbStops', () => {
       }),
     ).rejects.toThrow(/timed out after 10ms/);
     expect(aborted).toBe(true);
+  });
+
+  it('fills duplicate Stop coordinates from a later finite record', async () => {
+    const fetchImpl: FetchLike = async () =>
+      jsonResponse(
+        makeKmbPayload([
+          {
+            stop: 'KMB-DUP-COORD',
+            name_en: 'Central',
+            lat: 'not-a-number',
+            long: '114.1694',
+          },
+          {
+            stop: 'KMB-DUP-COORD',
+            name_tc: '中環',
+            name_sc: '中环',
+            lat: '22.3193',
+            long: '114.1694',
+          },
+        ]),
+      );
+
+    const document = await crawlKmbStops({ httpOptions: { fetch: fetchImpl } });
+    const parsed = JSON.parse(document) as {
+      stops: Array<{
+        stop_id: string;
+        name_tc: string;
+        name_sc: string;
+        name_en: string;
+        lat: number;
+        lon: number;
+        geohash: string;
+      }>;
+    };
+
+    expect(parsed.stops).toHaveLength(1);
+    expect(parsed.stops[0]).toMatchObject({
+      stop_id: 'KMB-DUP-COORD',
+      name_tc: '中環',
+      name_sc: '中环',
+      name_en: 'Central',
+      lat: 22.3193,
+      lon: 114.1694,
+    });
+    expect(() => validateStop(parsed.stops[0])).not.toThrow();
   });
 
   it('rejects invalid Stop data', async () => {

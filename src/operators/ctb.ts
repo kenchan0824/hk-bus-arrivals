@@ -1,11 +1,12 @@
 import {
   createHttpClient,
+  normalizeStop,
+  runWorkerPool,
+  serializeStopsDocument,
   type HttpClient,
   type HttpClientOptions,
-} from '../shared/http';
-import { serializeStopsDocument } from '../shared/serialization';
-import { normalizeStop, type Stop } from '../shared/stop';
-import { runWorkerPool } from '../shared/worker-pool';
+  type Stop,
+} from '../shared';
 
 const CTB_BASE_URL = 'https://rt.data.gov.hk/v2/transport/citybus';
 

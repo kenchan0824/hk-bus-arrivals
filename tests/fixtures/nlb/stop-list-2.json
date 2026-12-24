@@ -1,0 +1,32 @@
+{
+  "stops": [
+    {
+      "stopId": 221,
+      "stopName_c": "大澳",
+      "stopName_s": "大澳",
+      "stopName_e": "Tai O",
+      "stopLocation_c": "大澳道",
+      "stopLocation_s": "大澳道",
+      "stopLocation_e": "Tai O Road",
+      "latitude": "22.25253000",
+      "longitude": "113.86275300",
+      "fare": "12.7",
+      "fareHoliday": "21.4",
+      "someDepartureObserveOnly": 0
+    },
+    {
+      "stopId": 222,
+      "stopName_c": "龍田邨",
+      "stopName_s": "龙田邨",
+      "stopName_e": "Lung Tin Estate",
+      "stopLocation_c": "大澳道",
+      "stopLocation_s": "大澳道",
+      "stopLocation_e": "Tai O Road",
+      "latitude": "22.25252100",
+      "longitude": "113.86500500",
+      "fare": "12.7",
+      "fareHoliday": "21.4",
+      "someDepartureObserveOnly": 0
+    }
+  ]
+}

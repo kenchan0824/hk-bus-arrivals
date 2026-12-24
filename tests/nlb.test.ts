@@ -1,9 +1,14 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { crawlNlbStops } from '../src/operators/nlb';
 import { HttpError, type FetchLike } from '../src/shared/http';
 import { validateStop, type Stop } from '../src/shared/stop';
 
 const ROUTE_LIST_URL = 'https://rt.data.gov.hk/v2/transport/nlb/route.php?action=list';
+
+function nlbFixture(name: string): string {
+  return readFileSync(new URL(`./fixtures/nlb/${name}`, import.meta.url), 'utf8');
+}
 
 function stopListUrl(routeId: string): string {
   return `https://rt.data.gov.hk/v2/transport/nlb/stop.php?action=list&routeId=${routeId}`;
@@ -157,6 +162,51 @@ describe('crawlNlbStops', () => {
       geohash: 'wecnvzp',
     });
 
+    for (const stop of parsed.stops) {
+      expect(() => validateStop(stop)).not.toThrow();
+      expect(stop.geohash).toHaveLength(7);
+    }
+  });
+
+  it('processes recorded raw NLB snapshots into stops-NLB.json', async () => {
+    const fetchImpl: FetchLike = async (url) => {
+      if (url === ROUTE_LIST_URL) {
+        return new Response(nlbFixture('route-list.json'), { status: 200 });
+      }
+      const routeIdMatch = /routeId=(\d+)$/.exec(url);
+      if (routeIdMatch && (routeIdMatch[1] === '1' || routeIdMatch[1] === '2')) {
+        return new Response(nlbFixture(`stop-list-${routeIdMatch[1]}.json`), { status: 200 });
+      }
+      return new Response('not found', { status: 404, statusText: 'Not Found' });
+    };
+
+    const document = await crawlNlbStops({
+      concurrency: 2,
+      httpOptions: { fetch: fetchImpl, sleep: async () => {} },
+    });
+
+    const parsed = JSON.parse(document) as {
+      schema_version: number;
+      operator: string;
+      stops: Stop[];
+    };
+    expect(parsed.operator).toBe('NLB');
+    expect(parsed.stops.map((stop) => stop.stop_id)).toEqual(['1', '2', '221', '222']);
+    const byId = new Map(parsed.stops.map((stop) => [stop.stop_id, stop]));
+    expect(byId.get('1')).toMatchObject({
+      name_tc: '梅窩碼頭',
+      name_sc: '梅窝码头',
+      name_en: 'Mui Wo Ferry Pier',
+      lat: Number('22.26466400'),
+      lon: Number('114.00155400'),
+    });
+    expect(byId.get('221')).toMatchObject({
+      name_tc: '大澳',
+      name_sc: '大澳',
+      name_en: 'Tai O',
+      lat: Number('22.25253000'),
+      lon: Number('113.86275300'),
+    });
     for (const stop of parsed.stops) {
       expect(() => validateStop(stop)).not.toThrow();
       expect(stop.geohash).toHaveLength(7);
