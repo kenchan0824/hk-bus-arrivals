@@ -1,7 +1,12 @@
 import {
   StopValidationError,
   createHttpClient,
+  firstNonBlank,
+  isRecord,
+  nonBlankString,
   normalizeStop,
+  parseCoordinate,
+  parseIdentifier,
   serializeStopsDocument,
   type HttpClient,
   type HttpClientOptions,
@@ -35,41 +40,15 @@ interface MergedKmbStop {
   lon?: number;
 }
 
-function nonBlankString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
-}
-
-function stopIdValue(value: unknown): string | undefined {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed === '' ? undefined : trimmed;
-  }
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return String(value);
-  }
-  return undefined;
-}
-
-function coordinateValue(value: unknown): number | undefined {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : undefined;
-  }
-  if (typeof value === 'string' && value.trim() !== '') {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : undefined;
-  }
-  return undefined;
-}
-
 function mergeRecords(rawData: readonly unknown[]): MergedKmbStop[] {
   const byStopId = new Map<string, MergedKmbStop>();
 
   for (const item of rawData) {
-    if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+    if (!isRecord(item)) {
       throw new StopValidationError(['KMB stop record must be an object']);
     }
     const record = item as RawKmbStop;
-    const stopId = stopIdValue(record.stop);
+    const stopId = parseIdentifier(record.stop);
     if (stopId === undefined) {
       throw new StopValidationError(['KMB stop record is missing stop']);
     }
@@ -80,15 +59,15 @@ function mergeRecords(rawData: readonly unknown[]): MergedKmbStop[] {
       byStopId.set(stopId, merged);
     }
 
-    merged.name_tc ??= nonBlankString(record.name_tc);
-    merged.name_sc ??= nonBlankString(record.name_sc);
-    merged.name_en ??= nonBlankString(record.name_en);
-    const lat = coordinateValue(record.lat);
-    const lon = coordinateValue(record.long);
-    if (merged.lat === undefined && lat !== undefined) {
+    merged.name_tc = firstNonBlank(merged.name_tc, nonBlankString(record.name_tc));
+    merged.name_sc = firstNonBlank(merged.name_sc, nonBlankString(record.name_sc));
+    merged.name_en = firstNonBlank(merged.name_en, nonBlankString(record.name_en));
+    const lat = parseCoordinate(record.lat);
+    const lon = parseCoordinate(record.long);
+    if (merged.lat === undefined && Number.isFinite(lat)) {
       merged.lat = lat;
     }
-    if (merged.lon === undefined && lon !== undefined) {
+    if (merged.lon === undefined && Number.isFinite(lon)) {
       merged.lon = lon;
     }
   }

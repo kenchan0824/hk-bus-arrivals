@@ -14,7 +14,7 @@ Per-process meta flow:
 4. For unmatched only: replace only that Operator's meta entry (`updated_at` = now, `stops_count`, `sha1`) and atomically overwrite meta via temp file then rename.
 5. Unlock meta in every case — matched, unmatched, or failure.
 
-The lock serialises concurrent Operator updates without lost updates. If a process fails before the rename, discard its temporary file; its previous Stop file and meta entry (`updated_at`, `stops_count`, `sha1`) remain untouched while other Operators refresh. Tests run at the build-time crawler seam with injected network and recorded fixtures; no live API calls.
+The lock serialises concurrent Operator updates without lost updates. If a process fails before the rename, discard its temporary file; its previous Stop file and meta entry (`updated_at`, `stops_count`, `sha1`) remain untouched while other Operators refresh. The build-time pipeline command logs verbose per-Operator progress (start, Stop count, hash status, elapsed time), failure warnings via callbacks, and a final batch summary. Tests run at the build-time crawler seam with injected network and recorded fixtures; no live API calls.
 
 **Blocked by:** 02 KMB Stop crawl, 03 Citybus Stop crawl, 04 NLB Stop crawl, 05 GMB Stop crawl
 
@@ -28,3 +28,4 @@ The lock serialises concurrent Operator updates without lost updates. If a proce
 - [x] A failed Operator process leaves its previous Stop file and meta entry untouched while other Operators refresh; temporary files are cleaned up and the lock is released in matched, unmatched and failure branches.
 - [x] On a first-ever build with no previous files, any Operator failure fails the build.
 - [x] SHA-1 in meta matches the exact per-Operator file bytes and `stops_count` matches that file's Stops array length.
+- [x] The pipeline command reports verbose per-Operator progress (start, Stop count, hash status, elapsed time), failure warnings, and a final batch summary.

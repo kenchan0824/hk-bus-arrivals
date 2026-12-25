@@ -2,8 +2,11 @@ import {
   compareCodeUnits,
   createHttpClient,
   normalizeStop,
+  parseCoordinate,
+  parseIdentifier,
   runWorkerPool,
   serializeStopsDocument,
+  validateConcurrency,
   type HttpClient,
   type HttpClientOptions,
   type Stop,
@@ -49,27 +52,6 @@ interface RawStopRecord {
   lon: number;
 }
 
-function rawId(value: string | number | null | undefined): string | undefined {
-  if (typeof value === 'number') {
-    return String(value);
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed === '' ? undefined : trimmed;
-  }
-  return undefined;
-}
-
-function parseCoordinate(value: string | number | null | undefined): number {
-  if (typeof value === 'number') {
-    return value;
-  }
-  if (typeof value === 'string' && value.trim() !== '') {
-    return Number(value);
-  }
-  return Number.NaN;
-}
-
 async function fetchRouteStopIds(
   http: HttpClient,
   routeCode: string,
@@ -80,7 +62,7 @@ async function fetchRouteStopIds(
   const data = Array.isArray(response?.data) ? response.data : [];
   const ids: string[] = [];
   for (const entry of data) {
-    const stopId = rawId(entry?.stop);
+    const stopId = parseIdentifier(entry?.stop);
     if (stopId !== undefined) {
       ids.push(stopId);
     }
@@ -109,15 +91,13 @@ async function fetchStopRecord(http: HttpClient, stopId: string): Promise<RawSto
 export async function crawlCtbStops(options: CrawlOptions = {}): Promise<string> {
   const http = options.http ?? createHttpClient(options.httpOptions);
   const concurrency = options.concurrency ?? 4;
-  if (!Number.isInteger(concurrency) || concurrency < 1) {
-    throw new RangeError(`concurrency must be a positive integer, got ${concurrency}`);
-  }
+  validateConcurrency(concurrency);
 
   const routeList = await http.getJson<RouteListResponse>(`${CTB_BASE_URL}/route/CTB`);
   const routeCodes: string[] = [];
   const seenRoutes = new Set<string>();
   for (const entry of Array.isArray(routeList?.data) ? routeList.data : []) {
-    const routeCode = rawId(entry?.route);
+    const routeCode = parseIdentifier(entry?.route);
     if (routeCode !== undefined && !seenRoutes.has(routeCode)) {
       seenRoutes.add(routeCode);
       routeCodes.push(routeCode);

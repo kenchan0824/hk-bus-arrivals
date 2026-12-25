@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -339,6 +339,29 @@ describe('runStopsPipeline', () => {
       }
     });
 
+    it('rejects malformed production meta updated_at values', async () => {
+      const outputDir = await makeOutputDir();
+      const documents = allDocuments('first');
+      const { production, metaText } = makeProductionSeed(documents);
+      const malformedMeta = metaText.replace(
+        '"updated_at": "2026-12-23T21:30:00.000Z"',
+        '"updated_at": "yesterday"',
+      );
+      expect(malformedMeta).not.toBe(metaText);
+
+      await expect(
+        runStopsPipeline({
+          outputDir,
+          productionBaseUrl: 'https://production.test',
+          fetch: createRecordedOperatorFetch({
+            production: { ...production, 'stops-meta.json': malformedMeta },
+          }),
+          crawlers: makeCrawlers(documents),
+          now: fixedNow,
+        }),
+      ).rejects.toThrow(/updated_at must be an ISO-8601 instant/);
+    });
+
     it('tolerates a first-ever build with no production deployment', async () => {
       const outputDir = await makeOutputDir();
       const documents = allDocuments('first');
@@ -469,6 +492,34 @@ describe('runStopsPipeline', () => {
         );
       }
       expect((await readdir(outputDir)).sort()).toEqual(ALL_FILENAMES);
+    });
+
+    it('replaces the Stop file with one atomic rename over the existing path', async () => {
+      const outputDir = await makeOutputDir();
+      const previousDocuments = allDocuments('old');
+      await writePreviousState(outputDir, previousDocuments);
+      const nextDocuments = allDocuments('new');
+      const kmbPath = join(outputDir, 'stops-KMB.json');
+      let observedPreviousText: string | undefined;
+      const fs: Partial<PipelineFileSystem> = {
+        rename: async (from, to) => {
+          if (to === kmbPath && from.includes('stops-KMB.json.tmp-')) {
+            observedPreviousText = await readFile(kmbPath, 'utf8');
+          }
+          await rename(from, to);
+        },
+      };
+
+      const result = await runStopsPipeline({
+        outputDir,
+        crawlers: makeCrawlers(nextDocuments),
+        now: fixedNow,
+        fs,
+      });
+
+      expect(result.operators.KMB.status).toBe('updated');
+      expect(observedPreviousText).toBe(previousDocuments.KMB);
+      expect(await readFile(kmbPath, 'utf8')).toBe(nextDocuments.KMB);
     });
 
     it('initialises meta and does not lose parallel updates from different Operators', async () => {
@@ -613,29 +664,22 @@ describe('runStopsPipeline', () => {
       expect((await readdir(outputDir)).sort()).toEqual(ALL_FILENAMES);
     });
 
-    it('isolates a corrupt meta failure across all Operators and recovers once repaired', async () => {
+    it('cleans up and releases the lock when meta is corrupt', async () => {
       const outputDir = await makeOutputDir();
       const previousDocuments = allDocuments('old');
       await writePreviousState(outputDir, previousDocuments);
       await writeFile(join(outputDir, 'stops-meta.json'), '{ broken', 'utf8');
 
-      const result = await runStopsPipeline({
-        outputDir,
-        crawlers: makeCrawlers(allDocuments('new')),
-        now: fixedNow,
-      });
+      await expect(
+        runStopsPipeline({
+          outputDir,
+          crawlers: makeCrawlers(allDocuments('new')),
+          now: fixedNow,
+        }),
+      ).rejects.toThrow(/First-ever Stops build failed for Operator\(s\): /);
+      expect(await readdir(outputDir)).toEqual([]);
 
-      expect(result.firstRun).toBe(true);
-      for (const operator of OPERATORS) {
-        expect(result.operators[operator].status).toBe('failed');
-        expect(await readFile(join(outputDir, `stops-${operator}.json`), 'utf8')).toBe(
-          previousDocuments[operator],
-        );
-      }
-      expect((await readdir(outputDir)).sort()).toEqual(ALL_FILENAMES);
-
-      // The lock was released; removing corrupt meta lets a later complete run succeed.
-      await rm(join(outputDir, 'stops-meta.json'));
+      // The lock was released, so a later complete run succeeds.
       const retry = await runStopsPipeline({
         outputDir,
         crawlers: makeCrawlers(allDocuments('new')),
@@ -643,9 +687,6 @@ describe('runStopsPipeline', () => {
       });
       expect(retry.firstRun).toBe(true);
       expect((await readdir(outputDir)).sort()).toEqual(ALL_FILENAMES);
-      for (const operator of OPERATORS) {
-        expect(retry.operators[operator].status).toBe('updated');
-      }
     });
 
     it('restores the previous Stop file and meta entry when meta rename fails', async () => {
@@ -749,7 +790,7 @@ describe('runStopsPipeline', () => {
       expect((await readdir(outputDir)).sort()).toEqual(ALL_FILENAMES);
     });
 
-    it('isolates a failed Operator on a first-ever build and publishes successful Operators', async () => {
+    it('fails the build when any Operator fails on a first-ever build with no previous files', async () => {
       const outputDir = await makeOutputDir();
       const documents = allDocuments('first');
       const crawlers = makeCrawlers(documents);
@@ -757,142 +798,81 @@ describe('runStopsPipeline', () => {
         throw new Error('NLB failure');
       };
 
-      const result = await runStopsPipeline({
-        outputDir,
-        crawlers,
-        now: fixedNow,
-      });
+      await expect(
+        runStopsPipeline({
+          outputDir,
+          crawlers,
+          now: fixedNow,
+        }),
+      ).rejects.toThrow(/First-ever Stops build failed for Operator\(s\): NLB/);
 
-      expect(result.firstRun).toBe(true);
-      expect(result.operators.NLB).toMatchObject({
-        status: 'failed',
-        error: expect.objectContaining({ message: 'NLB failure' }),
-      });
-      expect(result.operators.KMB.status).toBe('updated');
-      expect(result.operators.CTB.status).toBe('updated');
-      expect(result.operators.GMB.status).toBe('updated');
-
-      expect((await readdir(outputDir)).sort()).toEqual([
-        'stops-CTB.json',
-        'stops-GMB.json',
-        'stops-KMB.json',
-        'stops-meta.json',
-      ]);
-      const meta = await readMeta(outputDir);
-      expect(meta.operators.NLB).toBeUndefined();
-      for (const operator of ['KMB', 'CTB', 'GMB'] as const) {
-        expect(await readFile(join(outputDir, `stops-${operator}.json`), 'utf8')).toBe(
-          documents[operator],
-        );
-        expect(meta.operators[operator]).toEqual({
-          updated_at: fixedNow().toISOString(),
-          stops_count: stopsCountOf(documents[operator]),
-          sha1: sha1OfText(documents[operator]),
-        });
-      }
+      // No incomplete Stop set, temp files, or held lock remains.
+      expect(await readdir(outputDir)).toEqual([]);
     });
 
-    it('publishes successful Operators when an Operator fails with only a partial previous set', async () => {
+    it('fails the build and cleans up when an Operator fails with only a partial previous set', async () => {
       const outputDir = await makeOutputDir();
       await writeFile(
         join(outputDir, 'stops-KMB.json'),
         makeDocument('KMB', ['KMB-stale-1']),
         'utf8',
       );
-      const documents = allDocuments('first');
-      const crawlers = makeCrawlers(documents);
+      const crawlers = makeCrawlers(allDocuments('first'));
       crawlers.NLB = async () => {
         throw new Error('NLB failure');
       };
 
-      const result = await runStopsPipeline({
-        outputDir,
-        crawlers,
-        now: fixedNow,
-      });
-
-      expect(result.firstRun).toBe(true);
-      expect(result.operators.NLB.status).toBe('failed');
-      expect(result.operators.KMB.status).toBe('updated');
-      expect(result.operators.CTB.status).toBe('updated');
-      expect(result.operators.GMB.status).toBe('updated');
-      expect((await readdir(outputDir)).sort()).toEqual([
-        'stops-CTB.json',
-        'stops-GMB.json',
-        'stops-KMB.json',
-        'stops-meta.json',
-      ]);
-      expect(await readFile(join(outputDir, 'stops-KMB.json'), 'utf8')).toBe(documents.KMB);
-      expect((await readMeta(outputDir)).operators.NLB).toBeUndefined();
+      await expect(
+        runStopsPipeline({
+          outputDir,
+          crawlers,
+          now: fixedNow,
+        }),
+      ).rejects.toThrow(/First-ever Stops build failed for Operator\(s\): NLB/);
+      expect(await readdir(outputDir)).toEqual([]);
     });
 
-    it('publishes successful Operators when an Operator fails with partial/empty meta', async () => {
+    it('fails the build and cleans up when an Operator fails with partial/empty meta', async () => {
       const outputDir = await makeOutputDir();
       await writeFile(
         join(outputDir, 'stops-meta.json'),
         `${JSON.stringify({ schema_version: 1, operators: {} }, null, 2)}\n`,
         'utf8',
       );
-      const documents = allDocuments('first');
-      const crawlers = makeCrawlers(documents);
+      const crawlers = makeCrawlers(allDocuments('first'));
       crawlers.GMB = async () => {
         throw new Error('GMB failure');
       };
 
-      const result = await runStopsPipeline({
-        outputDir,
-        crawlers,
-        now: fixedNow,
-      });
-
-      expect(result.firstRun).toBe(true);
-      expect(result.operators.GMB.status).toBe('failed');
-      expect(result.operators.KMB.status).toBe('updated');
-      expect(result.operators.CTB.status).toBe('updated');
-      expect(result.operators.NLB.status).toBe('updated');
-      expect((await readdir(outputDir)).sort()).toEqual([
-        'stops-CTB.json',
-        'stops-KMB.json',
-        'stops-NLB.json',
-        'stops-meta.json',
-      ]);
-      const meta = await readMeta(outputDir);
-      expect(meta.operators.GMB).toBeUndefined();
-      expect(meta.operators.KMB?.sha1).toBe(sha1OfText(documents.KMB));
+      await expect(
+        runStopsPipeline({
+          outputDir,
+          crawlers,
+          now: fixedNow,
+        }),
+      ).rejects.toThrow(/First-ever Stops build failed for Operator\(s\): GMB/);
+      expect(await readdir(outputDir)).toEqual([]);
     });
 
-    it('keeps a failed Operator previous file and meta entry when meta is inconsistent', async () => {
+    it('fails the build and cleans up when meta and Stop files are inconsistent', async () => {
       const outputDir = await makeOutputDir();
       const previousDocuments = allDocuments('old');
-      const previous = await writePreviousState(outputDir, previousDocuments);
+      await writePreviousState(outputDir, previousDocuments);
       // Corrupt one Stop file so its bytes no longer match the meta sha1.
       await writeFile(join(outputDir, 'stops-CTB.json'), makeDocument('CTB', ['CTB-tampered']), 'utf8');
-      const documents = allDocuments('new');
-      const crawlers = makeCrawlers(documents);
+      const crawlers = makeCrawlers(allDocuments('new'));
       crawlers.KMB = async () => {
         throw new Error('KMB failure');
       };
 
-      const result = await runStopsPipeline({
-        outputDir,
-        crawlers,
-        now: fixedNow,
-      });
-
-      expect(result.firstRun).toBe(true);
-      expect(result.operators.KMB.status).toBe('failed');
-      expect(result.operators.CTB.status).toBe('updated');
-      expect(result.operators.NLB.status).toBe('updated');
-      expect(result.operators.GMB.status).toBe('updated');
-      expect(await readFile(join(outputDir, 'stops-KMB.json'), 'utf8')).toBe(
-        previousDocuments.KMB,
-      );
-      const meta = await readMeta(outputDir);
-      expect(meta.operators.KMB).toEqual(previous.entries.KMB);
-      for (const operator of ['CTB', 'NLB', 'GMB'] as const) {
-        expect(meta.operators[operator]?.sha1).toBe(sha1OfText(documents[operator]));
-      }
-      expect((await readdir(outputDir)).sort()).toEqual(ALL_FILENAMES);
+      await expect(
+        runStopsPipeline({
+          outputDir,
+          crawlers,
+          now: fixedNow,
+        }),
+      ).rejects.toThrow(/First-ever Stops build failed for Operator\(s\): KMB/);
+      expect(await readdir(outputDir)).toEqual([]);
     });
 
     it('reports Operator start and completion callbacks with elapsed time', async () => {

@@ -2,9 +2,15 @@ import {
   compareCodeUnits,
   compareIdentifiers,
   createHttpClient,
+  firstNonBlank,
+  isRecord,
+  nonBlankString,
   normalizeStop,
+  parseCoordinate,
+  parseIdentifier,
   runWorkerPool,
   serializeStopsDocument,
+  validateConcurrency,
   type HttpClient,
   type HttpClientOptions,
   type Stop,
@@ -90,32 +96,11 @@ interface Coordinates {
   lon: number;
 }
 
-function isNonBlankString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
-function pickName(current: string | undefined, candidate: unknown): string | undefined {
-  if (isNonBlankString(current)) {
-    return current;
-  }
-  return isNonBlankString(candidate) ? candidate : current;
-}
-
-function asId(value: unknown): string | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return String(value);
-  }
-  if (isNonBlankString(value)) {
-    return value.trim();
-  }
-  return undefined;
-}
-
 function parseRouteRequests(
   response: RouteListResponse,
 ): RouteRequest[] {
   const routes = response?.data?.routes;
-  if (routes === null || typeof routes !== 'object' || Array.isArray(routes)) {
+  if (!isRecord(routes)) {
     throw new Error('GMB route list response is malformed: expected a routes object');
   }
 
@@ -127,7 +112,7 @@ function parseRouteRequests(
       throw new Error(`GMB route list response is missing routes for region ${region}`);
     }
     const codes = rawCodes
-      .map((code) => asId(code))
+      .map((code) => parseIdentifier(code))
       .filter((code): code is string => code !== undefined);
     const uniqueCodes = Array.from(new Set(codes)).sort(compareCodeUnits);
 
@@ -145,14 +130,14 @@ function parseRouteStopRequests(response: RouteDetailResponse): RouteStopRequest
   const requests: RouteStopRequest[] = [];
 
   for (const entry of entries) {
-    if (entry === null || typeof entry !== 'object') continue;
+    if (!isRecord(entry)) continue;
     const route = entry as RouteDetailEntry;
-    const routeId = asId(route.route_id);
+    const routeId = parseIdentifier(route.route_id);
     if (routeId === undefined || !Array.isArray(route.directions)) continue;
 
     for (const direction of route.directions) {
-      if (direction === null || typeof direction !== 'object') continue;
-      const routeSeq = asId((direction as RouteDetailDirection).route_seq);
+      if (!isRecord(direction)) continue;
+      const routeSeq = parseIdentifier((direction as RouteDetailDirection).route_seq);
       if (routeSeq === undefined) continue;
       requests.push({ routeId, routeSeq });
     }
@@ -173,8 +158,8 @@ function collectNames(
 
   for (const records of results) {
     for (const record of records) {
-      if (record === null || typeof record !== 'object') continue;
-      const stopId = asId(record.stop_id);
+      if (!isRecord(record)) continue;
+      const stopId = parseIdentifier(record.stop_id);
       if (stopId === undefined) continue;
 
       let names = namesById.get(stopId);
@@ -183,9 +168,9 @@ function collectNames(
         namesById.set(stopId, names);
       }
 
-      names.name_tc = pickName(names.name_tc, record.name_tc);
-      names.name_sc = pickName(names.name_sc, record.name_sc);
-      names.name_en = pickName(names.name_en, record.name_en);
+      names.name_tc = firstNonBlank(names.name_tc, nonBlankString(record.name_tc));
+      names.name_sc = firstNonBlank(names.name_sc, nonBlankString(record.name_sc));
+      names.name_en = firstNonBlank(names.name_en, nonBlankString(record.name_en));
     }
   }
 
@@ -204,23 +189,18 @@ function collectCoordinates(response: GeoJsonResponse): {
   const features: unknown[] = response.features;
 
   for (const feature of features) {
-    if (feature === null || typeof feature !== 'object') continue;
+    if (!isRecord(feature)) continue;
     const typedFeature = feature as GeoJsonFeature;
-    const stopId = asId(typedFeature.properties?.STOP_ID);
+    const stopId = parseIdentifier(typedFeature.properties?.STOP_ID);
     if (stopId === undefined) continue;
 
     geoStopIds.add(stopId);
     const rawCoordinates = typedFeature.geometry?.coordinates;
     if (!Array.isArray(rawCoordinates) || rawCoordinates.length < 2) continue;
 
-    const lon = rawCoordinates[0];
-    const lat = rawCoordinates[1];
-    if (
-      typeof lon !== 'number' ||
-      typeof lat !== 'number' ||
-      !Number.isFinite(lon) ||
-      !Number.isFinite(lat)
-    ) {
+    const lon = parseCoordinate(rawCoordinates[0]);
+    const lat = parseCoordinate(rawCoordinates[1]);
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) {
       continue;
     }
 
@@ -238,9 +218,7 @@ function collectCoordinates(response: GeoJsonResponse): {
  */
 export async function crawlGmbStops(options: CrawlOptions = {}): Promise<string> {
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
-  if (!Number.isInteger(concurrency) || concurrency < 1) {
-    throw new RangeError(`concurrency must be a positive integer, got ${concurrency}`);
-  }
+  validateConcurrency(concurrency);
   const http = options.http ?? createHttpClient(options.httpOptions);
 
   const routeList = await http.getJson<RouteListResponse>(ROUTE_LIST_URL);

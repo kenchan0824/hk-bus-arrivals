@@ -1,3 +1,10 @@
+/** Rejects values that cannot be used as a worker pool concurrency. */
+export function validateConcurrency(concurrency: number): void {
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new RangeError(`concurrency must be a positive integer, got ${concurrency}`);
+  }
+}
+
 /**
  * Runs an async worker over items with bounded concurrency.
  * Results are returned in input order regardless of completion order.
@@ -7,9 +14,7 @@ export async function runWorkerPool<T, R>(
   concurrency: number,
   worker: (item: T, index: number) => Promise<R>,
 ): Promise<R[]> {
-  if (!Number.isInteger(concurrency) || concurrency < 1) {
-    throw new RangeError(`concurrency must be a positive integer, got ${concurrency}`);
-  }
+  validateConcurrency(concurrency);
 
   const results = new Array<R>(items.length);
   if (items.length === 0) {

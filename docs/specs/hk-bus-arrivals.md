@@ -49,11 +49,12 @@ HK Bus Arrivals ("HKBA") is a personal, installable PWA hosted statically on Ver
 - `stops-KMB.json` — KMB/LWB: `/stop` only (bulk stops with coordinates and trilingual names).
 - `stops-CTB.json` — Citybus: route/route-stop calls discover unique stop IDs; `/stop/{id}` supplies names and coordinates.
 - `stops-NLB.json` — NLB: route list + per-route stop list collect unique Stops.
-- `stops-GMB.json` — GMB: CSDI `STOP_GMB` GeoJSON supplies coordinates; `/route-stop/{route_id}/{route_seq}` supplies names, keyed by stop ID.
+- `stops-GMB.json` — GMB: CSDI `STOP_GMB` GeoJSON supplies coordinates; `/route-stop/{route_id}/{route_seq}` supplies names, keyed by stop ID. Records missing either joined side (a CSDI coordinate or route-stop names) are skipped rather than failing the crawl, because CSDI snapshots can lag new route-stop entries.
 - **Multi-threading:** CTB, NLB and GMB use a bounded worker pool with configurable thread count for parallel per-route/per-stop fetching; KMB needs only one bulk request.
 - **Reliability:** retries/backoff, timeouts, browser-like User-Agent; duplicate IDs within an operator are merged; output validates against the shared schema.
 - **Sharing:** only schema, validation and HTTP helpers are shared between processes — operator source logic and outputs are separate.
 - **Determinism:** after normalizing and sorting Stops by `operator`, `stop_id` with fixed key order/JSON formatting, each process writes each Stop's `geohash`; identical Stops produce identical file bytes.
+- **Progress:** the build-time `npm run pipeline` command logs per-Operator start, Stop count, hash status and elapsed time, failure warnings, and a final batch summary; progress output is informational and does not affect the emitted files.
 
 Each per-operator JSON contains only Stops:
 
@@ -246,7 +247,7 @@ Locking and failure semantics:
 - Journey planning, routing, maps, favourite stops.
 - Accounts, login, sync, sharing, multi-user support.
 - Timetable browsing; historical arrivals; fares; service alerts.
-- Native iOS/Android apps or a CLI.
+- Native iOS/Android apps or a user-facing CLI (the build-time `npm run pipeline` command is part of Phase 1, not a runtime CLI).
 - Any runtime backend, database, or Vercel serverless/cron functions.
 - Push notifications, background location tracking, offline ETA fetching.
 - Ads or analytics.

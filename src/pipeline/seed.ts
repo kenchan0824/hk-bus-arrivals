@@ -3,26 +3,20 @@ import {
   OPERATORS,
   HttpError,
   createHttpClient,
-  type FetchLike,
+  summarizeStopsDocument,
   type HttpClientOptions,
 } from '../shared';
-import {
-  STOPS_META_FILENAME,
-  atomicWriteText,
-  parseStopsMeta,
-  stopsFilename,
-  summarizeStopsDocument,
-} from './meta';
+import { STOPS_META_FILENAME, parseStopsMeta, stopsFilename } from './meta';
+import { atomicWriteText } from './fs';
 
 export interface SeedOptions {
   outputDir: string;
   /** Base URL of the current production deployment; absent on a first-ever build. */
   productionBaseUrl?: string;
-  fetch?: FetchLike;
   httpOptions?: HttpClientOptions;
 }
 
-function isNotFound(error: unknown): boolean {
+function isHttpNotFound(error: unknown): boolean {
   return error instanceof HttpError && error.status === 404;
 }
 
@@ -38,16 +32,13 @@ export async function seedFromProduction(options: SeedOptions): Promise<boolean>
   }
   const baseUrl = rawBaseUrl.replace(/\/+$/, '');
 
-  const http = createHttpClient({
-    ...options.httpOptions,
-    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-  });
+  const http = createHttpClient(options.httpOptions);
 
   let metaText: string;
   try {
     metaText = await http.getText(`${baseUrl}/${STOPS_META_FILENAME}`);
   } catch (error) {
-    if (isNotFound(error)) {
+    if (isHttpNotFound(error)) {
       return false;
     }
     throw error;

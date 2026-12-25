@@ -83,7 +83,7 @@ describe('pipeline CLI', () => {
     expect(warnings).toEqual([]);
   });
 
-  it('reports a failed Operator while completing the batch with successful Operators', async () => {
+  it('reports a failed Operator while completing an incremental batch with successful Operators', async () => {
     const logs: string[] = [];
     const warnings: string[] = [];
     const results = {
@@ -101,7 +101,7 @@ describe('pipeline CLI', () => {
           options.onOperatorStart?.(operator);
           options.onOperatorComplete?.(results[operator]);
         }
-        return { firstRun: true, seeded: false, operators: results };
+        return { firstRun: false, seeded: false, operators: results };
       },
     });
 
@@ -109,11 +109,38 @@ describe('pipeline CLI', () => {
     expect(logs).toContain('Production seeding: skipped (no production deployment URL)');
     expect(warnings).toContain('CTB: failed after 0.3s: CTB upstream failure');
     expect(logs.at(-1)).toContain(
-      '3/4 Operators succeeded (2 hash changed, 1 hash unchanged, 1 failed; first-ever build, no production seed).',
+      '3/4 Operators succeeded (2 hash changed, 1 hash unchanged, 1 failed; incremental build, no production seed).',
     );
   });
 
-  it('fails the command only when every Operator fails', async () => {
+  it('fails the command when any Operator fails on a first-ever build', async () => {
+    const logs: string[] = [];
+    const warnings: string[] = [];
+    const results = {
+      KMB: updatedResult('KMB', 12, 120),
+      CTB: failedResult('CTB', 'CTB upstream failure', 300),
+      NLB: updatedResult('NLB', 5, 500, 'unchanged'),
+      GMB: updatedResult('GMB', 9, 800),
+    } as Record<Operator, OperatorRunResult>;
+
+    await expect(
+      runStopsPipelineCli(['--output-dir', './out'], {}, {
+        log: (message) => logs.push(message),
+        warn: (message) => warnings.push(message),
+        runPipeline: async (options) => {
+          for (const operator of OPERATORS) {
+            options.onOperatorStart?.(operator);
+            options.onOperatorComplete?.(results[operator]);
+          }
+          return { firstRun: true, seeded: false, operators: results };
+        },
+      }),
+    ).rejects.toThrow(/First-ever Stops build failed for Operator\(s\): CTB/);
+
+    expect(warnings).toContain('CTB: failed after 0.3s: CTB upstream failure');
+  });
+
+  it('fails the command when every Operator fails on an incremental build', async () => {
     const logs: string[] = [];
     const warnings: string[] = [];
     const results = {
@@ -132,7 +159,7 @@ describe('pipeline CLI', () => {
             options.onOperatorStart?.(operator);
             options.onOperatorComplete?.(results[operator]);
           }
-          return { firstRun: true, seeded: false, operators: results };
+          return { firstRun: false, seeded: true, operators: results };
         },
       }),
     ).rejects.toThrow(/All Operators failed: KMB, CTB, NLB, GMB/);

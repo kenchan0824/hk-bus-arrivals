@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { OPERATORS } from '../shared';
+import { OPERATORS, errorMessage } from '../shared';
 import {
   runStopsPipeline,
   type OperatorRunResult,
@@ -83,10 +83,6 @@ function formatSeconds(milliseconds: number): string {
   return `${(milliseconds / 1000).toFixed(1)}s`;
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 export async function runStopsPipelineCli(
   argv: readonly string[] = process.argv.slice(2),
   env: Record<string, string | undefined> = process.env,
@@ -146,6 +142,15 @@ export async function runStopsPipelineCli(
       result.firstRun ? 'first-ever build' : 'incremental build'
     }, ${result.seeded ? 'seeded from production' : 'no production seed'}).`,
   );
+
+  if (result.firstRun && failures.length > 0) {
+    throw new AggregateError(
+      failures.map((failure) => failure.error),
+      `First-ever Stops build failed for Operator(s): ${failures
+        .map((failure) => failure.operator)
+        .join(', ')}`,
+    );
+  }
 
   if (failures.length === results.length) {
     throw new AggregateError(

@@ -1,7 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { OPERATORS, type Operator } from '../shared';
+import { OPERATORS, isErrorCode, isRecord, type Operator } from '../shared';
 
 export const STOPS_META_FILENAME = 'stops-meta.json';
 export const STOPS_META_SCHEMA_VERSION = 1;
@@ -17,11 +16,6 @@ export interface StopsMeta {
   operators: Partial<Record<Operator, OperatorMetaEntry>>;
 }
 
-export interface CandidateSummary {
-  sha1: string;
-  stops_count: number;
-}
-
 export function stopsFilename(operator: Operator): string {
   return `stops-${operator}.json`;
 }
@@ -30,12 +24,23 @@ export function createEmptyMeta(): StopsMeta {
   return { schema_version: STOPS_META_SCHEMA_VERSION, operators: {} };
 }
 
-export function sha1Hex(bytes: Uint8Array | string): string {
-  return createHash('sha1').update(bytes).digest('hex');
+/** Replaces only one Operator's meta entry, keeping the others untouched. */
+export function withOperatorMetaEntry(
+  meta: StopsMeta,
+  operator: Operator,
+  entry: OperatorMetaEntry,
+): StopsMeta {
+  return {
+    schema_version: STOPS_META_SCHEMA_VERSION,
+    operators: { ...meta.operators, [operator]: entry },
+  };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+const ISO_INSTANT_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function isIsoInstant(value: string): boolean {
+  return ISO_INSTANT_PATTERN.test(value) && !Number.isNaN(Date.parse(value));
 }
 
 /**
@@ -68,8 +73,10 @@ export function parseStopsMeta(text: string, source: string): StopsMeta {
       throw new Error(`Invalid ${source}: operator ${operator} entry must be an object`);
     }
     const { updated_at, stops_count, sha1 } = entry;
-    if (typeof updated_at !== 'string' || updated_at.trim() === '') {
-      throw new Error(`Invalid ${source}: operator ${operator} updated_at must be a non-blank string`);
+    if (typeof updated_at !== 'string' || !isIsoInstant(updated_at)) {
+      throw new Error(
+        `Invalid ${source}: operator ${operator} updated_at must be an ISO-8601 instant`,
+      );
     }
     if (
       typeof stops_count !== 'number' ||
@@ -99,68 +106,10 @@ export async function readStopsMeta(outputDir: string): Promise<StopsMeta> {
   try {
     text = await readFile(metaPath, 'utf8');
   } catch (error) {
-    if (
-      typeof error === 'object' &&
-      error !== null &&
-      'code' in error &&
-      (error as { code?: unknown }).code === 'ENOENT'
-    ) {
+    if (isErrorCode(error, 'ENOENT')) {
       return createEmptyMeta();
     }
     throw error;
   }
   return parseStopsMeta(text, STOPS_META_FILENAME);
-}
-
-/**
- * Computes the SHA-1 of the exact candidate document bytes and the number of
- * Stops in the serialized document.
- */
-export function summarizeStopsDocument(
-  operator: Operator,
-  documentText: string,
-): CandidateSummary {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(documentText);
-  } catch (error) {
-    throw new Error(`Invalid candidate stops-${operator}.json: malformed JSON`, {
-      cause: error,
-    });
-  }
-  if (!isRecord(parsed) || parsed.schema_version !== 1 || parsed.operator !== operator) {
-    throw new Error(
-      `Invalid candidate stops-${operator}.json: expected schema_version 1 for Operator ${operator}`,
-    );
-  }
-  if (!Array.isArray(parsed.stops)) {
-    throw new Error(`Invalid candidate stops-${operator}.json: expected a stops array`);
-  }
-
-  return {
-    sha1: sha1Hex(Buffer.from(documentText, 'utf8')),
-    stops_count: parsed.stops.length,
-  };
-}
-
-/** Builds a temporary sibling path next to `targetPath`. */
-export function temporaryPathFor(targetPath: string): string {
-  return `${targetPath}.tmp-${process.pid}-${randomUUID()}`;
-}
-
-/** Builds a backup sibling path next to `targetPath`. */
-export function backupPathFor(targetPath: string): string {
-  return `${targetPath}.bak-${process.pid}-${randomUUID()}`;
-}
-
-/** Writes text to a temp file next to `targetPath`, then atomically renames it. */
-export async function atomicWriteText(targetPath: string, text: string): Promise<void> {
-  const tempPath = temporaryPathFor(targetPath);
-  try {
-    await writeFile(tempPath, text, 'utf8');
-    await rename(tempPath, targetPath);
-  } catch (error) {
-    await rm(tempPath, { force: true });
-    throw error;
-  }
 }

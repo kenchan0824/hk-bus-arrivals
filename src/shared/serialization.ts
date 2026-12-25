@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { isRecord } from './raw';
 import {
   StopValidationError,
   validateStop,
@@ -87,4 +89,44 @@ export function serializeStopsDocument(operator: Operator, stops: readonly Stop[
   };
 
   return `${JSON.stringify(document, null, 2)}\n`;
+}
+
+export interface CandidateSummary {
+  sha1: string;
+  stops_count: number;
+}
+
+export function sha1Hex(bytes: Uint8Array | string): string {
+  return createHash('sha1').update(bytes).digest('hex');
+}
+
+/**
+ * Computes the SHA-1 of the exact candidate document bytes and the number of
+ * Stops in the serialized document.
+ */
+export function summarizeStopsDocument(
+  operator: Operator,
+  documentText: string,
+): CandidateSummary {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(documentText);
+  } catch (error) {
+    throw new Error(`Invalid candidate stops-${operator}.json: malformed JSON`, {
+      cause: error,
+    });
+  }
+  if (!isRecord(parsed) || parsed.schema_version !== 1 || parsed.operator !== operator) {
+    throw new Error(
+      `Invalid candidate stops-${operator}.json: expected schema_version 1 for Operator ${operator}`,
+    );
+  }
+  if (!Array.isArray(parsed.stops)) {
+    throw new Error(`Invalid candidate stops-${operator}.json: expected a stops array`);
+  }
+
+  return {
+    sha1: sha1Hex(Buffer.from(documentText, 'utf8')),
+    stops_count: parsed.stops.length,
+  };
 }

@@ -1,6 +1,7 @@
+import { errorMessage } from '../shared';
 import { runStopsPipelineCli } from './cli';
 
 runStopsPipelineCli().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : String(error));
+  console.error(errorMessage(error));
   process.exitCode = 1;
 });

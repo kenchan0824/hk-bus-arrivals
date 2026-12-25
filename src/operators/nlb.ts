@@ -1,9 +1,14 @@
 import {
   compareIdentifiers,
   createHttpClient,
+  firstNonBlank,
+  isRecord,
   normalizeStop,
+  parseCoordinate,
+  parseIdentifier,
   runWorkerPool,
   serializeStopsDocument,
+  validateConcurrency,
   type HttpClient,
   type HttpClientOptions,
   type Stop,
@@ -30,18 +35,6 @@ interface RawStop {
   lon: number;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isBlank(value: unknown): boolean {
-  return value === null || value === undefined || (typeof value === 'string' && value.trim() === '');
-}
-
-function firstNonBlank(current: unknown, incoming: unknown): unknown {
-  return isBlank(current) && !isBlank(incoming) ? incoming : current;
-}
-
 function parseRouteIds(response: unknown): string[] {
   if (!isRecord(response) || !Array.isArray(response.routes)) {
     throw new Error('NLB route list response is malformed: expected a routes array');
@@ -52,25 +45,14 @@ function parseRouteIds(response: unknown): string[] {
     if (!isRecord(route) || route.routeId === null || route.routeId === undefined) {
       throw new Error('NLB route list response contains a route without routeId');
     }
-    const routeId = String(route.routeId).trim();
-    if (routeId === '') {
+    const routeId = parseIdentifier(route.routeId);
+    if (routeId === undefined) {
       throw new Error('NLB route list response contains a blank routeId');
     }
     routeIds.add(routeId);
   }
 
   return [...routeIds].sort(compareIdentifiers);
-}
-
-function parseCoordinate(value: unknown): number {
-  if (typeof value === 'number') {
-    return value;
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed === '' ? Number.NaN : Number(trimmed);
-  }
-  return Number.NaN;
 }
 
 function parseStop(record: unknown, routeId: string): RawStop {
@@ -80,8 +62,8 @@ function parseStop(record: unknown, routeId: string): RawStop {
   if (record.stopId === null || record.stopId === undefined) {
     throw new Error(`NLB stop list for route ${routeId} contains a stop without stopId`);
   }
-  const stopId = String(record.stopId).trim();
-  if (stopId === '') {
+  const stopId = parseIdentifier(record.stopId);
+  if (stopId === undefined) {
     throw new Error(`NLB stop list for route ${routeId} contains a blank stopId`);
   }
 
@@ -128,9 +110,7 @@ function mergeStops(records: readonly RawStop[]): RawStop[] {
 
 export async function crawlNlbStops(options: CrawlOptions = {}): Promise<string> {
   const concurrency = options.concurrency ?? 4;
-  if (!Number.isInteger(concurrency) || concurrency < 1) {
-    throw new RangeError(`concurrency must be a positive integer, got ${concurrency}`);
-  }
+  validateConcurrency(concurrency);
 
   const http = options.http ?? createHttpClient(options.httpOptions);
 

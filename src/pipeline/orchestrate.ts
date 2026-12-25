@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crawlCtbStops } from '../operators/ctb';
 import { crawlGmbStops } from '../operators/gmb';
@@ -6,22 +6,27 @@ import { crawlKmbStops } from '../operators/kmb';
 import { crawlNlbStops } from '../operators/nlb';
 import {
   OPERATORS,
+  isErrorCode,
+  sha1Hex,
+  summarizeStopsDocument,
+  type CandidateSummary,
   type FetchLike,
   type HttpClientOptions,
   type Operator,
 } from '../shared';
+import {
+  backupPathFor,
+  resolveFileSystem,
+  temporaryPathFor,
+  type PipelineFileSystem,
+} from './fs';
 import { withMetaLock, type MetaLockOptions } from './lock';
 import {
   STOPS_META_FILENAME,
-  STOPS_META_SCHEMA_VERSION,
-  backupPathFor,
   readStopsMeta,
   serializeStopsMeta,
-  sha1Hex,
   stopsFilename,
-  summarizeStopsDocument,
-  temporaryPathFor,
-  type CandidateSummary,
+  withOperatorMetaEntry,
   type StopsMeta,
 } from './meta';
 import { seedFromProduction } from './seed';
@@ -43,36 +48,14 @@ export const DEFAULT_CRAWLERS: Record<Operator, OperatorCrawler> = {
 
 export type OperatorPublishStatus = 'updated' | 'unchanged';
 
-/** Injectable filesystem operations used by the locked publish flow. */
-export interface PipelineFileSystem {
-  writeFile(path: string, data: string): Promise<void>;
-  rename(from: string, to: string): Promise<void>;
-  rm(path: string, options?: { force?: boolean; recursive?: boolean }): Promise<void>;
-}
-
-const NODE_FS: PipelineFileSystem = {
-  writeFile: async (path, data) => {
-    await writeFile(path, data, 'utf8');
-  },
-  rename: async (from, to) => {
-    await rename(from, to);
-  },
-  rm: async (path, options) => {
-    await rm(path, options);
-  },
-};
-
-function resolveFileSystem(overrides?: Partial<PipelineFileSystem>): PipelineFileSystem {
-  return { ...NODE_FS, ...overrides };
-}
-
-function isNotFound(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 'ENOENT'
-  );
+/** Runtime configuration shared by the seeding and publish steps. */
+export interface PipelineContext {
+  outputDir: string;
+  httpOptions?: HttpClientOptions;
+  now?: () => Date;
+  lockOptions?: MetaLockOptions;
+  /** Injectable filesystem seam for the locked publish flow. */
+  fs?: Partial<PipelineFileSystem>;
 }
 
 function publishedPaths(outputDir: string): {
@@ -86,15 +69,10 @@ function publishedPaths(outputDir: string): {
   return { meta: join(outputDir, STOPS_META_FILENAME), stops };
 }
 
-export interface PublishOperatorOptions {
+export interface PublishOperatorOptions extends PipelineContext {
   operator: Operator;
-  outputDir: string;
   crawl: OperatorCrawler;
-  httpOptions?: HttpClientOptions;
   concurrency?: number;
-  now?: () => Date;
-  lockOptions?: MetaLockOptions;
-  fs?: Partial<PipelineFileSystem>;
 }
 
 export interface PublishOperatorResult {
@@ -140,30 +118,24 @@ export async function publishOperatorStops(
           return { operator, status: 'unchanged', summary };
         }
 
-        const nextMeta: StopsMeta = {
-          schema_version: STOPS_META_SCHEMA_VERSION,
-          operators: {
-            ...meta.operators,
-            [operator]: {
-              updated_at: now().toISOString(),
-              stops_count: summary.stops_count,
-              sha1: summary.sha1,
-            },
-          },
-        };
+        const nextMeta = withOperatorMetaEntry(meta, operator, {
+          updated_at: now().toISOString(),
+          stops_count: summary.stops_count,
+          sha1: summary.sha1,
+        });
 
         await fs.writeFile(tempMetaPath, serializeStopsMeta(nextMeta));
 
         let backedUp = false;
         let stopPublished = false;
         try {
-          // Keep the previous Stop file bytes so a failed meta publish can
-          // restore them atomically.
+          // Copy the previous Stop file bytes aside so the live path can be
+          // replaced atomically in one rename and restored if meta publish fails.
           try {
-            await fs.rename(stopPath, backupStopPath);
+            await fs.copyFile(stopPath, backupStopPath);
             backedUp = true;
           } catch (error) {
-            if (!isNotFound(error)) throw error;
+            if (!isErrorCode(error, 'ENOENT')) throw error;
           }
 
           await fs.rename(tempStopPath, stopPath);
@@ -172,9 +144,9 @@ export async function publishOperatorStops(
         } catch (error) {
           let rollbackError: unknown;
           try {
-            if (backedUp) {
+            if (backedUp && stopPublished) {
               await fs.rename(backupStopPath, stopPath);
-            } else if (stopPublished) {
+            } else if (!backedUp && stopPublished) {
               await fs.rm(stopPath, { force: true });
             }
           } catch (caught) {
@@ -210,20 +182,14 @@ export type OperatorRunResult =
   | (PublishOperatorResult & { elapsedMs: number })
   | { operator: Operator; status: 'failed'; error: unknown; elapsedMs: number };
 
-export interface StopsPipelineOptions {
-  outputDir: string;
+export interface StopsPipelineOptions extends PipelineContext {
   /** Base URL of the current production deployment, when one exists. */
   productionBaseUrl?: string;
-  /** Injected network implementation used for seeding and default crawlers. */
+  /** Injected network implementation merged into `httpOptions.fetch`. */
   fetch?: FetchLike;
-  httpOptions?: HttpClientOptions;
   concurrency?: number;
   /** Injectable crawlers, defaulting to the four recorded Operator crawlers. */
   crawlers?: Partial<Record<Operator, OperatorCrawler>>;
-  now?: () => Date;
-  lockOptions?: MetaLockOptions;
-  /** Injectable filesystem seam for the locked publish flow. */
-  fs?: Partial<PipelineFileSystem>;
   /** Called when each Operator crawl starts. */
   onOperatorStart?: (operator: Operator) => void;
   /** Called when each Operator crawl completes, succeeds, or fails. */
@@ -274,11 +240,27 @@ async function hasCompletePreviousSet(outputDir: string): Promise<boolean> {
   return true;
 }
 
+async function cleanupPublishedOutput(outputDir: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(outputDir);
+  } catch (error) {
+    if (isErrorCode(error, 'ENOENT')) return;
+    throw error;
+  }
+  await Promise.all(
+    names
+      .filter((name) => name.startsWith('stops-'))
+      .map((name) => rm(join(outputDir, name), { recursive: true, force: true })),
+  );
+}
+
 /**
  * Runs the four independent Operator Stop processes. Before they start, the
  * working directory is seeded from the current production deployment when
- * one exists. Operator failures are isolated: a failed Operator keeps its
- * previous Stop file and meta entry while the other Operators refresh.
+ * one exists. A failure without a complete previous published set fails the
+ * build; otherwise the failed Operator keeps its previous Stop file and meta
+ * entry while the other Operators refresh.
  */
 export async function runStopsPipeline(
   options: StopsPipelineOptions,
@@ -290,12 +272,18 @@ export async function runStopsPipeline(
     ...options.httpOptions,
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
   };
+  const context: PipelineContext = {
+    outputDir,
+    httpOptions,
+    now: options.now,
+    lockOptions: options.lockOptions,
+    fs: options.fs,
+  };
 
   const seeded = await seedFromProduction({
     outputDir,
     productionBaseUrl: options.productionBaseUrl,
-    fetch: options.fetch,
-    httpOptions: options.httpOptions,
+    httpOptions,
   });
 
   const firstRun = !(await hasCompletePreviousSet(outputDir));
@@ -308,14 +296,10 @@ export async function runStopsPipeline(
       options.onOperatorStart?.(operator);
       try {
         const result = await publishOperatorStops({
+          ...context,
           operator,
-          outputDir,
           crawl,
-          httpOptions,
           concurrency: options.concurrency,
-          now: options.now,
-          lockOptions: options.lockOptions,
-          fs: options.fs,
         });
         const finished = { ...result, elapsedMs: performance.now() - startedAt };
         options.onOperatorComplete?.(finished);
@@ -335,6 +319,20 @@ export async function runStopsPipeline(
 
   for (const result of results) {
     operators[result.operator] = result;
+  }
+
+  const failures = results.filter(
+    (result): result is Extract<OperatorRunResult, { status: 'failed' }> =>
+      result.status === 'failed',
+  );
+  if (firstRun && failures.length > 0) {
+    const names = failures.map((failure) => failure.operator).join(', ');
+    // Never leave an incomplete Stop set when there is no complete previous baseline.
+    await cleanupPublishedOutput(outputDir);
+    throw new AggregateError(
+      failures.map((failure) => failure.error),
+      `First-ever Stops build failed for Operator(s): ${names}`,
+    );
   }
 
   return { firstRun, seeded, operators };
